@@ -99,6 +99,18 @@ class FinalizeFakeActions:
             self.cloud_duplicate_count = 0
         return report
 
+    def audit_embedded_subtitles(self, **kwargs: object) -> dict:
+        return self._ok(
+            "strm-embedded-subtitle-audit",
+            expected=kwargs,
+            summary={
+                "strm_file_count": 36,
+                "files_with_chinese_embedded_subtitle_count": 36,
+                "missing_chinese_embedded_subtitle_count": 0,
+                "probe_failed_count": 0,
+            },
+        )
+
     def scrape_mp_strm(self, *args: object, **kwargs: object) -> dict:
         if self.mp_scrape_timeout:
             self.calls.append(("mp-scrape-strm-result", {"args": list(args), "kwargs": kwargs}))
@@ -727,6 +739,7 @@ def _batch_finalize_actions(actions: FinalizeFakeActions) -> BatchFinalizeAction
     return BatchFinalizeActions(
         verify_strm=actions.verify_strm,
         cloud_duplicate_cleanup=actions.cloud_duplicate_cleanup,
+        audit_embedded_subtitles=actions.audit_embedded_subtitles,
         scrape_mp_strm=actions.scrape_mp_strm,
         audit_nfo_language=actions.audit_nfo_language,
         emby_media_updated=actions.emby_media_updated,
@@ -1222,6 +1235,7 @@ class BatchRunnerTest(unittest.TestCase):
             stages,
             [
                 "strm_verify",
+                "strm_embedded_subtitle_audit",
                 "mp_scrape_strm",
                 "strm_nfo_language_audit",
                 "emby_media_updated_verify",
@@ -1881,11 +1895,31 @@ class BatchRunnerTest(unittest.TestCase):
 
         self.assertTrue(report["ok"])
         self.assertEqual(report["items"][0]["status"], "cleanup_waiting_for_approval")
+        self.assertIn("strm-embedded-subtitle-audit", [call[0] for call in actions.calls])
         self.assertNotIn("cloud-hlink-cleanup-execute", [call[0] for call in actions.calls])
-        self.assertEqual(len(stage_files), 6)
+        self.assertEqual(len(stage_files), 7)
         rendered = render_batch_finalize_run(report, "markdown")
         self.assertIn("Batch Finalize Run", rendered)
         self.assertIn("cleanup_waiting_for_approval", rendered)
+
+    def test_batch_finalize_run_embedded_subtitle_failure_stops_before_scrape(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            actions = FinalizeFakeActions(fail_stage="strm-embedded-subtitle-audit")
+            report = run_batch_finalize(
+                self._finalize_plan(),
+                output_dir=tmp,
+                config=FinalizeFakeConfig(path_aliases={}),
+                execute_scrape=True,
+                approve_delete=True,
+                actions=_batch_finalize_actions(actions),
+            )
+
+        self.assertFalse(report["ok"])
+        self.assertTrue(report["halted"])
+        self.assertEqual(report["items"][0]["status"], "failed_embedded_subtitle")
+        self.assertIn("strm-embedded-subtitle-audit_failed", report["items"][0]["blockers"])
+        self.assertNotIn("mp-scrape-strm-result", [call[0] for call in actions.calls])
+        self.assertNotIn("cloud-hlink-cleanup-execute", [call[0] for call in actions.calls])
 
     def test_batch_finalize_run_skips_manual_exclusion_without_actions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -35,9 +35,11 @@ from .cloud_cleanup import (
     render_cloud_complete_cleanup_plan,
 )
 from .cleanup_verify import (
+    audit_strm_embedded_subtitles,
     audit_strm_nfo_language,
     cleanup_duplicate_strm_root,
     render_duplicate_strm_cleanup,
+    render_strm_embedded_subtitle_audit,
     render_strm_root_relocate,
     render_strm_target_rewrite,
     render_mp_cleanup_verification,
@@ -680,6 +682,14 @@ def build_parser() -> argparse.ArgumentParser:
     strm_nfo_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     strm_nfo_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
 
+    strm_embedded_subtitle_parser = subcommands.add_parser("strm-embedded-subtitle-audit", help="Readonly STRM target embedded Chinese subtitle-stream audit")
+    strm_embedded_subtitle_parser.add_argument("--strm-root", action="append", required=True, help="STRM root to scan; can be repeated")
+    strm_embedded_subtitle_parser.add_argument("--expected-episode-count", type=int, default=0, help="Expected distinct STRM episode count")
+    strm_embedded_subtitle_parser.add_argument("--probe-bin", default="", help="ffprobe or mediainfo binary; defaults to PATH auto-detection")
+    strm_embedded_subtitle_parser.add_argument("--probe-timeout", type=int, default=45, help="Per-file media probe timeout in seconds")
+    strm_embedded_subtitle_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    strm_embedded_subtitle_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
+
     strm_target_rewrite_parser = subcommands.add_parser("strm-target-rewrite", help="Dry-run or rewrite local STRM target paths from one cloud prefix to another")
     strm_target_rewrite_parser.add_argument("--title", required=True, help="Series title for reporting")
     strm_target_rewrite_parser.add_argument("--strm-root", required=True, help="One STRM-side root to rewrite")
@@ -1184,6 +1194,8 @@ def build_parser() -> argparse.ArgumentParser:
     batch_finalize_run_parser.add_argument("--scrape-timeout", type=int, default=120, help="MoviePilot scrape timeout in seconds")
     batch_finalize_run_parser.add_argument("--nfo-min-chinese-ratio", type=float, default=0.35, help="Minimum Chinese ratio for NFO language audit")
     batch_finalize_run_parser.add_argument("--nfo-sample-limit", type=int, default=50, help="NFO sample limit per STRM root")
+    batch_finalize_run_parser.add_argument("--embedded-subtitle-probe-bin", default="", help="ffprobe or mediainfo binary for required embedded Chinese subtitle-stream gate")
+    batch_finalize_run_parser.add_argument("--embedded-subtitle-probe-timeout", type=int, default=45, help="Per-file embedded subtitle probe timeout in seconds")
     batch_finalize_run_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     batch_finalize_run_parser.add_argument("--output", default=None, help="Write aggregate report to file instead of stdout")
 
@@ -1265,6 +1277,8 @@ def build_parser() -> argparse.ArgumentParser:
     batch_pipeline_parser.add_argument("--scrape-timeout", type=int, default=120)
     batch_pipeline_parser.add_argument("--nfo-min-chinese-ratio", type=float, default=0.35)
     batch_pipeline_parser.add_argument("--nfo-sample-limit", type=int, default=50)
+    batch_pipeline_parser.add_argument("--embedded-subtitle-probe-bin", default="")
+    batch_pipeline_parser.add_argument("--embedded-subtitle-probe-timeout", type=int, default=45)
     batch_pipeline_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     batch_pipeline_parser.add_argument("--output", default=None, help="Write aggregate state report to file instead of stdout")
 
@@ -2976,6 +2990,20 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(rendered)
         return 0 if report.get("ok") else 1
 
+    if args.command == "strm-embedded-subtitle-audit":
+        report = audit_strm_embedded_subtitles(
+            strm_roots=args.strm_root,
+            expected_episode_count=args.expected_episode_count,
+            probe_binary=args.probe_bin,
+            probe_timeout=args.probe_timeout,
+        )
+        rendered = render_strm_embedded_subtitle_audit(report, args.format)
+        if args.output:
+            _write_text_output(args.output, rendered)
+        else:
+            print(rendered)
+        return 0 if report.get("ok") else 1
+
     if args.command == "strm-target-rewrite":
         report = rewrite_strm_targets(
             title=args.title,
@@ -3847,6 +3875,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             scrape_timeout=args.scrape_timeout,
             nfo_min_chinese_ratio=args.nfo_min_chinese_ratio,
             nfo_sample_limit=args.nfo_sample_limit,
+            embedded_subtitle_probe_binary=args.embedded_subtitle_probe_bin,
+            embedded_subtitle_probe_timeout=args.embedded_subtitle_probe_timeout,
         )
         rendered = render_batch_finalize_run(report, args.format)
         if args.output:
@@ -3968,6 +3998,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             scrape_timeout=args.scrape_timeout,
             nfo_min_chinese_ratio=args.nfo_min_chinese_ratio,
             nfo_sample_limit=args.nfo_sample_limit,
+            embedded_subtitle_probe_binary=args.embedded_subtitle_probe_bin,
+            embedded_subtitle_probe_timeout=args.embedded_subtitle_probe_timeout,
         )
         rendered = render_batch_pipeline_report(report, args.format)
         if args.output:

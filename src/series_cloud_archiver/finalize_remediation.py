@@ -20,6 +20,7 @@ READONLY_REMEDIATION_COMMANDS = {
     "extra-source-media-plan",
     "emby-media-updated",
     "strm-verify",
+    "strm-embedded-subtitle-audit",
     "strm-nfo-language-audit",
     "mv3-cloud-duplicate-video-cleanup",
     "mv3-cloud-browse",
@@ -1227,6 +1228,16 @@ def _commands(
                 ),
             }
         )
+        commands.append(
+            {
+                "stage": "strm_embedded_subtitle_audit_readonly",
+                "command": (
+                    "PYTHONPATH=src python3 -m series_cloud_archiver strm-embedded-subtitle-audit "
+                    f"--strm-root {_q(strm_root)} --expected-episode-count {expected_count} "
+                    f"--format json --output {_q(prefix + '-embedded-subtitle.json')}"
+                ),
+            }
+        )
         if env_file and emby_root and updated_args:
             commands.append(
                 {
@@ -1248,6 +1259,18 @@ def _commands(
                     "command": "缺少 env_file 或 STRM 服务侧路径，无法自动运行 Emby Media/Updated 局部验证",
                 }
             )
+        return commands
+    if category == "embedded_subtitle_mismatch":
+        commands.append(
+            {
+                "stage": "strm_embedded_subtitle_audit_readonly",
+                "command": (
+                    "PYTHONPATH=src python3 -m series_cloud_archiver strm-embedded-subtitle-audit "
+                    f"--strm-root {_q(strm_root)} --expected-episode-count {expected_count} "
+                    f"--format json --output {_q(prefix + '-embedded-subtitle.json')}"
+                ),
+            }
+        )
         return commands
     if category == "cloud_path_missing":
         commands.append(
@@ -1353,6 +1376,8 @@ def _commands(
 
 def _category(status: str, blockers: Sequence[str]) -> str:
     blocker_set = set(blockers)
+    if status == "failed_embedded_subtitle" or any(blocker.startswith("embedded_") or blocker == "media_probe_tool_missing" for blocker in blocker_set):
+        return "embedded_subtitle_mismatch"
     if status == "failed_emby_media_updated" or any(blocker.startswith("emby_strm_") for blocker in blocker_set):
         return "emby_strm_mismatch"
     if status == "failed_strm_verify" or any(blocker.startswith("strm_") for blocker in blocker_set):
@@ -1371,6 +1396,7 @@ def _category(status: str, blockers: Sequence[str]) -> str:
 def _next_action(category: str) -> str:
     return {
         "strm_mismatch": "先重跑 STRM 只读校验并比对云盘季目录，确认缺集/错季后再回到转存或 STRM 修复",
+        "embedded_subtitle_mismatch": "先用 strm-embedded-subtitle-audit 检查视频内封字幕流；没有内封中文或缺 probe 工具时保留本地并人工换源",
         "emby_strm_mismatch": "先重跑 STRM/NFO 只读校验，再用 STRM 服务侧路径触发 Emby Media/Updated 局部通知并验证入库集数",
         "cloud_path_missing": "先浏览/搜索 MV3 云盘目录，确认正确 Season 路径或目录命名，再修复 STRM target 或云盘目录",
         "cloud_duplicate_delete_review": "先复核云盘重复视频 dry-run 明细，确认 protected STRM target 完整后再单独审批重复视频删除",

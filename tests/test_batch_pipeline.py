@@ -769,6 +769,15 @@ class BatchPipelineTest(unittest.TestCase):
                 "mv3-cloud-duplicate-video-cleanup-result",
                 delete_plan={"duplicate_video_count": 0},
             ),
+            audit_embedded_subtitles=lambda **kwargs: ok_report(
+                "strm-embedded-subtitle-audit",
+                summary={
+                    "strm_file_count": 10,
+                    "files_with_chinese_embedded_subtitle_count": 10,
+                    "missing_chinese_embedded_subtitle_count": 0,
+                    "probe_failed_count": 0,
+                },
+            ),
             scrape_mp_strm=lambda *args, **kwargs: ok_report("mp-scrape-strm-result"),
             audit_nfo_language=lambda **kwargs: ok_report("strm-nfo-language-audit"),
             emby_media_updated=lambda *args, **kwargs: ok_report("emby-media-updated"),

@@ -4,7 +4,8 @@ import json
 from pathlib import Path
 import re
 import shutil
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+import subprocess
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 import urllib.parse
 import xml.etree.ElementTree as ET
 
@@ -30,6 +31,45 @@ STRM_RELOCATE_BLOCKED_VIDEO_EXTENSIONS = {
     ".webm",
     ".wmv",
 }
+
+CHINESE_SUBTITLE_LANGUAGE_CODES = {
+    "chi",
+    "zh",
+    "zho",
+    "zhs",
+    "zht",
+    "chs",
+    "cht",
+    "cmn",
+    "yue",
+    "zh-cn",
+    "zh-hans",
+    "zh-sg",
+    "zh-my",
+    "zh-tw",
+    "zh-hant",
+    "zh-hk",
+    "zh-mo",
+}
+
+CHINESE_SUBTITLE_TEXT_MARKERS = (
+    "中文",
+    "中字",
+    "简体",
+    "簡體",
+    "简中",
+    "簡中",
+    "繁体",
+    "繁體",
+    "繁中",
+    "chinese",
+    "simplified",
+    "traditional",
+    "mandarin",
+    "cantonese",
+)
+
+ProbeRunner = Callable[[str, str, int], Dict[str, object]]
 
 
 def verify_strm_paths(
@@ -276,6 +316,151 @@ def render_strm_nfo_language_audit(report: Dict[str, object], output_format: str
                                 plot_ratio=sample.get("plot_chinese_ratio", 0),
                             )
                         )
+    return "\n".join(lines)
+
+
+def audit_strm_embedded_subtitles(
+    strm_roots: Sequence[str],
+    expected_episode_count: int = 0,
+    probe_binary: str = "",
+    probe_timeout: int = 45,
+    probe_runner: Optional[ProbeRunner] = None,
+) -> Dict[str, object]:
+    blockers: List[str] = []
+    warnings: List[str] = []
+    blocked_cloud_media_roots = cloud_media_paths(strm_roots)
+    blocked_non_strm_roots = non_strm_side_paths(strm_roots)
+    probe_tool = _resolve_embedded_subtitle_probe_tool(probe_binary, probe_runner)
+
+    if not strm_roots:
+        blockers.append("strm_root_required")
+    if blocked_cloud_media_roots:
+        blockers.append("strm_embedded_subtitle_root_must_be_strm_side")
+        warnings.append("cloud_media_paths_are_transfer_and_strm_only")
+    if blocked_non_strm_roots:
+        blockers.append("strm_embedded_subtitle_root_must_be_strm_side")
+        warnings.append("strm_embedded_subtitle_roots_must_be_strm_side")
+    if not probe_tool:
+        blockers.append("media_probe_tool_missing")
+
+    roots = [
+        _embedded_subtitle_root_row(
+            path,
+            probe_tool=probe_tool,
+            probe_timeout=probe_timeout,
+            probe_runner=probe_runner,
+        )
+        for path in strm_roots
+    ]
+    if any(not item["exists"] for item in roots):
+        blockers.append("strm_root_missing")
+
+    total_files = sum(int(item.get("file_count") or 0) for item in roots)
+    total_episodes = sorted(
+        {
+            episode
+            for item in roots
+            for episode in item.get("episodes", [])
+            if isinstance(episode, int) and episode > 0
+        }
+    )
+    files_with_chinese = sum(int(item.get("files_with_chinese_embedded_subtitle_count") or 0) for item in roots)
+    missing_chinese = sum(int(item.get("missing_chinese_embedded_subtitle_count") or 0) for item in roots)
+    probe_failed = sum(int(item.get("probe_failed_count") or 0) for item in roots)
+    if expected_episode_count > 0 and len(total_episodes) != expected_episode_count:
+        blockers.append("strm_embedded_subtitle_episode_count_mismatch")
+    if missing_chinese:
+        blockers.append("embedded_chinese_subtitle_missing")
+    if probe_failed:
+        blockers.append("embedded_subtitle_probe_failed")
+
+    for root in roots:
+        warnings.extend(str(warning) for warning in root.get("warnings", []) if warning)
+
+    return {
+        "mode": "strm-embedded-subtitle-audit",
+        "ok": not blockers,
+        "expected": {
+            "expected_episode_count": expected_episode_count,
+            "probe_binary": probe_binary,
+            "resolved_probe_tool": probe_tool,
+            "probe_timeout": probe_timeout,
+            "blocked_cloud_media_roots": blocked_cloud_media_roots,
+            "blocked_non_strm_roots": blocked_non_strm_roots,
+            "sidecar_subtitles_satisfy_requirement": False,
+        },
+        "summary": {
+            "root_count": len(roots),
+            "strm_file_count": total_files,
+            "episode_count": len(total_episodes),
+            "episodes": total_episodes,
+            "files_with_chinese_embedded_subtitle_count": files_with_chinese,
+            "missing_chinese_embedded_subtitle_count": missing_chinese,
+            "probe_failed_count": probe_failed,
+        },
+        "roots": roots,
+        "blockers": sorted(set(blockers)),
+        "warnings": sorted(set(warnings)),
+        "safety": (
+            "readonly STRM target embedded-subtitle audit only; external subtitle sidecars are explicitly not accepted "
+            "as satisfying this gate. No file changes, scraping, MoviePilot request, Emby request, qBittorrent action, "
+            "cloud media move/delete, hlink deletion, or local source deletion is performed"
+        ),
+    }
+
+
+def render_strm_embedded_subtitle_audit(report: Dict[str, object], output_format: str) -> str:
+    if output_format == "json":
+        return json.dumps(report, ensure_ascii=False, indent=2)
+
+    expected = report.get("expected") if isinstance(report.get("expected"), dict) else {}
+    summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
+    lines = [
+        "# STRM Embedded Subtitle Audit",
+        "",
+        f"- OK: `{bool(report.get('ok'))}`",
+        f"- STRM files: `{summary.get('strm_file_count', 0)}`",
+        f"- Episodes: `{summary.get('episode_count', 0)}`",
+        f"- Files with embedded Chinese subtitles: `{summary.get('files_with_chinese_embedded_subtitle_count', 0)}`",
+        f"- Missing embedded Chinese subtitles: `{summary.get('missing_chinese_embedded_subtitle_count', 0)}`",
+        f"- Probe failures: `{summary.get('probe_failed_count', 0)}`",
+        f"- Probe tool: `{expected.get('resolved_probe_tool', '')}`",
+        f"- Sidecar subtitles satisfy requirement: `{bool(expected.get('sidecar_subtitles_satisfy_requirement'))}`",
+        "- Safety: readonly STRM target media-stream audit; sidecar subtitles do not satisfy this gate.",
+    ]
+    blockers = report.get("blockers")
+    if isinstance(blockers, list) and blockers:
+        lines.extend(["", "## Blockers", ""])
+        lines.extend(f"- `{blocker}`" for blocker in blockers)
+    warnings = report.get("warnings")
+    if isinstance(warnings, list) and warnings:
+        lines.extend(["", "## Warnings", ""])
+        lines.extend(f"- `{warning}`" for warning in warnings)
+
+    roots = report.get("roots")
+    if isinstance(roots, list) and roots:
+        lines.extend(
+            [
+                "",
+                "## Roots",
+                "",
+                "| Path | Exists | STRM files | Embedded Chinese OK | Missing | Probe failed |",
+                "| --- | --- | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for item in roots:
+            if not isinstance(item, dict):
+                continue
+            lines.append(
+                "| {path} | {exists} | {files} | {ok} | {missing} | {failed} |".format(
+                    path=_escape(str(item.get("path") or "")),
+                    exists=item.get("exists"),
+                    files=item.get("file_count", 0),
+                    ok=item.get("files_with_chinese_embedded_subtitle_count", 0),
+                    missing=item.get("missing_chinese_embedded_subtitle_count", 0),
+                    failed=item.get("probe_failed_count", 0),
+                )
+            )
     return "\n".join(lines)
 
 
@@ -1201,6 +1386,271 @@ def _strm_target_row(path: Path, required_target_prefix: str, forbidden_target_p
         "target_prefix_mismatch": target_prefix_mismatch,
         "forbidden_target": forbidden_target,
     }
+
+
+def _embedded_subtitle_root_row(
+    path: str,
+    *,
+    probe_tool: str,
+    probe_timeout: int,
+    probe_runner: Optional[ProbeRunner],
+) -> Dict[str, object]:
+    root = Path(path)
+    if not root.exists():
+        return {
+            "path": path,
+            "exists": False,
+            "file_count": 0,
+            "episode_count": 0,
+            "episodes": [],
+            "files_with_chinese_embedded_subtitle_count": 0,
+            "missing_chinese_embedded_subtitle_count": 0,
+            "probe_failed_count": 0,
+            "items": [],
+            "warnings": [],
+        }
+    files = sorted(item for item in root.rglob("*") if item.is_file() and item.suffix.lower() == ".strm")
+    items = [
+        _embedded_subtitle_strm_item(
+            item,
+            probe_tool=probe_tool,
+            probe_timeout=probe_timeout,
+            probe_runner=probe_runner,
+        )
+        for item in files
+    ]
+    episodes = episode_signal([item.name for item in files]).episodes
+    return {
+        "path": path,
+        "exists": True,
+        "file_count": len(files),
+        "episode_count": len(episodes),
+        "episodes": episodes,
+        "files_with_chinese_embedded_subtitle_count": sum(1 for item in items if item.get("has_chinese_embedded_subtitle")),
+        "missing_chinese_embedded_subtitle_count": sum(1 for item in items if "embedded_chinese_subtitle_missing" in item.get("blockers", [])),
+        "probe_failed_count": sum(1 for item in items if "embedded_subtitle_probe_failed" in item.get("blockers", [])),
+        "items": items[:200],
+        "warnings": sorted({warning for item in items for warning in item.get("warnings", []) if warning}),
+    }
+
+
+def _embedded_subtitle_strm_item(
+    path: Path,
+    *,
+    probe_tool: str,
+    probe_timeout: int,
+    probe_runner: Optional[ProbeRunner],
+) -> Dict[str, object]:
+    blockers: List[str] = []
+    warnings: List[str] = []
+    episode_numbers = episode_signal([path.name]).episodes
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError as exc:
+        content = ""
+        blockers.append("strm_read_failed")
+        warnings.append(f"strm_read_failed:{path}:{exc.__class__.__name__}:{exc}")
+    resolved_target = _strm_target_path(content) if content else ""
+    subtitle_streams: List[Dict[str, object]] = []
+    chinese_streams: List[Dict[str, object]] = []
+    probe_report: Dict[str, object] = {"skipped": True}
+    if not content:
+        blockers.append("strm_target_empty")
+    elif not probe_tool:
+        blockers.append("media_probe_tool_missing")
+    else:
+        probe_report = _probe_embedded_subtitle_streams(
+            probe_tool,
+            content,
+            timeout=probe_timeout,
+            probe_runner=probe_runner,
+        )
+        if not probe_report.get("ok"):
+            blockers.append("embedded_subtitle_probe_failed")
+            error = str(probe_report.get("error") or "")
+            if error:
+                warnings.append(f"embedded_subtitle_probe_failed:{path.name}:{error}")
+        subtitle_streams = [
+            item
+            for item in probe_report.get("subtitle_streams", [])
+            if isinstance(item, dict)
+        ]
+        chinese_streams = [item for item in subtitle_streams if _embedded_subtitle_stream_is_chinese(item)]
+        if probe_report.get("ok") and not chinese_streams:
+            blockers.append("embedded_chinese_subtitle_missing")
+            if not subtitle_streams:
+                blockers.append("embedded_subtitle_stream_missing")
+    return {
+        "file": str(path),
+        "episode": episode_numbers[0] if episode_numbers else None,
+        "target_path": resolved_target,
+        "ok": not blockers,
+        "has_chinese_embedded_subtitle": bool(chinese_streams),
+        "subtitle_stream_count": len(subtitle_streams),
+        "chinese_subtitle_stream_count": len(chinese_streams),
+        "subtitle_streams": subtitle_streams[:20],
+        "chinese_subtitle_streams": chinese_streams[:20],
+        "probe": {
+            "tool": probe_report.get("tool", probe_tool),
+            "returncode": probe_report.get("returncode"),
+            "ok": bool(probe_report.get("ok")),
+        },
+        "blockers": sorted(set(blockers)),
+        "warnings": sorted(set(warnings)),
+    }
+
+
+def _resolve_embedded_subtitle_probe_tool(probe_binary: str, probe_runner: Optional[ProbeRunner]) -> str:
+    if probe_runner is not None:
+        return str(probe_binary or "ffprobe")
+    if probe_binary:
+        return shutil.which(probe_binary) or (probe_binary if Path(probe_binary).exists() else "")
+    return shutil.which("ffprobe") or shutil.which("mediainfo") or ""
+
+
+def _probe_embedded_subtitle_streams(
+    probe_tool: str,
+    target: str,
+    *,
+    timeout: int,
+    probe_runner: Optional[ProbeRunner],
+) -> Dict[str, object]:
+    if probe_runner is not None:
+        result = dict(probe_runner(probe_tool, target, timeout))
+        result.setdefault("tool", probe_tool)
+        result.setdefault("ok", not result.get("error"))
+        if "subtitle_streams" not in result:
+            result["subtitle_streams"] = _subtitle_streams_from_probe_payload(result)
+        return result
+    tool_name = Path(probe_tool).name.lower()
+    if "mediainfo" in tool_name:
+        command = [probe_tool, "--Output=JSON", target]
+    else:
+        command = [
+            probe_tool,
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=index,codec_type,codec_name:stream_tags=language,title,handler_name",
+            "-of",
+            "json",
+            target,
+        ]
+    try:
+        completed = subprocess.run(command, text=True, capture_output=True, timeout=max(1, timeout))
+    except subprocess.TimeoutExpired:
+        return {"tool": probe_tool, "ok": False, "returncode": None, "subtitle_streams": [], "error": "timeout"}
+    except OSError as exc:
+        return {"tool": probe_tool, "ok": False, "returncode": None, "subtitle_streams": [], "error": f"{exc.__class__.__name__}:{exc}"}
+    payload: Dict[str, object] = {}
+    if completed.stdout:
+        try:
+            payload = json.loads(completed.stdout)
+        except json.JSONDecodeError:
+            return {
+                "tool": probe_tool,
+                "ok": False,
+                "returncode": completed.returncode,
+                "subtitle_streams": [],
+                "error": "probe_json_parse_failed",
+            }
+    if completed.returncode != 0:
+        stderr = _compact_probe_error(completed.stderr)
+        return {
+            "tool": probe_tool,
+            "ok": False,
+            "returncode": completed.returncode,
+            "subtitle_streams": _subtitle_streams_from_probe_payload(payload),
+            "error": stderr or f"returncode:{completed.returncode}",
+        }
+    return {
+        "tool": probe_tool,
+        "ok": True,
+        "returncode": completed.returncode,
+        "subtitle_streams": _subtitle_streams_from_probe_payload(payload),
+    }
+
+
+def _subtitle_streams_from_probe_payload(payload: Dict[str, object]) -> List[Dict[str, object]]:
+    if not isinstance(payload, dict):
+        return []
+    if isinstance(payload.get("streams"), list):
+        return [_subtitle_stream_from_ffprobe_stream(item) for item in payload.get("streams", []) if _ffprobe_stream_is_subtitle(item)]
+    media = payload.get("media") if isinstance(payload.get("media"), dict) else {}
+    tracks = media.get("track") if isinstance(media.get("track"), list) else []
+    return [_subtitle_stream_from_mediainfo_track(item) for item in tracks if _mediainfo_track_is_subtitle(item)]
+
+
+def _ffprobe_stream_is_subtitle(item: object) -> bool:
+    return isinstance(item, dict) and str(item.get("codec_type") or "").lower() == "subtitle"
+
+
+def _subtitle_stream_from_ffprobe_stream(item: object) -> Dict[str, object]:
+    stream = item if isinstance(item, dict) else {}
+    tags = stream.get("tags") if isinstance(stream.get("tags"), dict) else {}
+    row = {
+        "index": stream.get("index"),
+        "codec_type": "subtitle",
+        "codec_name": str(stream.get("codec_name") or ""),
+        "language": str(tags.get("language") or ""),
+        "title": str(tags.get("title") or ""),
+        "handler_name": str(tags.get("handler_name") or ""),
+    }
+    row["chinese_match"] = _embedded_subtitle_stream_is_chinese(row)
+    return row
+
+
+def _mediainfo_track_is_subtitle(item: object) -> bool:
+    if not isinstance(item, dict):
+        return False
+    return str(item.get("@type") or item.get("type") or "").lower() in {"text", "subtitle"}
+
+
+def _subtitle_stream_from_mediainfo_track(item: object) -> Dict[str, object]:
+    track = item if isinstance(item, dict) else {}
+    row = {
+        "index": track.get("StreamOrder") or track.get("ID"),
+        "codec_type": "subtitle",
+        "codec_name": str(track.get("Format") or track.get("CodecID") or ""),
+        "language": str(track.get("Language") or track.get("Language/String") or ""),
+        "title": str(track.get("Title") or track.get("StreamKind/String") or ""),
+        "handler_name": str(track.get("HandlerName") or ""),
+    }
+    row["chinese_match"] = _embedded_subtitle_stream_is_chinese(row)
+    return row
+
+
+def _embedded_subtitle_stream_is_chinese(stream: Dict[str, object]) -> bool:
+    language = _normalize_subtitle_language(str(stream.get("language") or ""))
+    if language in CHINESE_SUBTITLE_LANGUAGE_CODES or language.startswith("zh-"):
+        return True
+    values = [
+        str(stream.get("language") or ""),
+        str(stream.get("title") or ""),
+        str(stream.get("handler_name") or ""),
+    ]
+    haystack = " ".join(values).lower()
+    if any(marker.lower() in haystack for marker in CHINESE_SUBTITLE_TEXT_MARKERS):
+        return True
+    return bool(re.search(r"[\u4e00-\u9fff]", " ".join(values)))
+
+
+def _normalize_subtitle_language(value: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "-", value.strip().lower()).strip("-")
+    aliases = {
+        "cn": "zh-cn",
+        "sc": "chs",
+        "tc": "cht",
+        "zh-hans-cn": "zh-hans",
+        "zh-hant-tw": "zh-hant",
+    }
+    return aliases.get(cleaned, cleaned)
+
+
+def _compact_probe_error(value: str) -> str:
+    text = re.sub(r"https?://\\S+", "<redacted-url>", str(value or ""))
+    text = re.sub(r"\\s+", " ", text).strip()
+    return text[:240]
 
 
 def _strm_rewrite_item(path: Path, old_prefix: str, new_prefix: str) -> Dict[str, object]:

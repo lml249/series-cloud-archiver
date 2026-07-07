@@ -9,10 +9,12 @@ from unittest.mock import patch
 from series_cloud_archiver.cli import main
 from series_cloud_archiver.config import ScanConfig
 from series_cloud_archiver.cleanup_verify import (
+    audit_strm_embedded_subtitles,
     audit_strm_nfo_language,
     build_mp_cleanup_verification,
     cleanup_duplicate_strm_root,
     render_duplicate_strm_cleanup,
+    render_strm_embedded_subtitle_audit,
     render_strm_root_relocate,
     render_mp_cleanup_verification,
     render_strm_nfo_language_audit,
@@ -3395,6 +3397,77 @@ class MoviePilotEvidenceTest(unittest.TestCase):
             self.assertTrue(report["ok"])
             sample = report["strm"]["roots"][0]["sample_files"][0]
             self.assertIn("校园之外", sample)
+
+    def test_strm_embedded_subtitle_audit_accepts_internal_chinese_stream(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            strm_root = Path(tmp) / "strm" / "series" / "9号秘事 (2014) {tmdbid=61746}" / "Season 08"
+            strm_root.mkdir(parents=True)
+            (strm_root / "9号秘事 - S08E01.strm").write_text(
+                "https://mv3.example/redirect?path=/已整理/series/9号秘事%20(2014)%20%7Btmdbid%3D61746%7D/Season%208/E01.mkv&pickcode=secret",
+                encoding="utf-8",
+            )
+
+            def fake_probe(_tool: str, target: str, _timeout: int) -> dict:
+                self.assertIn("pickcode=secret", target)
+                return {
+                    "ok": True,
+                    "subtitle_streams": [
+                        {"index": 2, "codec_type": "subtitle", "codec_name": "subrip", "language": "zho", "title": "简体中文"}
+                    ],
+                }
+
+            report = audit_strm_embedded_subtitles(
+                [str(strm_root)],
+                expected_episode_count=1,
+                probe_runner=fake_probe,
+            )
+            rendered = render_strm_embedded_subtitle_audit(report, "markdown")
+
+            self.assertTrue(report["ok"])
+            self.assertFalse(report["expected"]["sidecar_subtitles_satisfy_requirement"])
+            self.assertEqual(report["summary"]["files_with_chinese_embedded_subtitle_count"], 1)
+            self.assertEqual(report["roots"][0]["items"][0]["target_path"], "/已整理/series/9号秘事 (2014) {tmdbid=61746}/Season 8/E01.mkv")
+            self.assertIn("embedded Chinese subtitles", rendered)
+
+    def test_strm_embedded_subtitle_audit_rejects_sidecar_only_subtitles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            strm_root = Path(tmp) / "strm" / "series" / "9号秘事 (2014) {tmdbid=61746}" / "Season 08"
+            strm_root.mkdir(parents=True)
+            (strm_root / "9号秘事 - S08E01.strm").write_text("/已整理/series/9号秘事 (2014) {tmdbid=61746}/Season 8/E01.mkv", encoding="utf-8")
+            (strm_root / "9号秘事 - S08E01.zh.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\n中文外挂\n", encoding="utf-8")
+
+            def fake_probe(_tool: str, _target: str, _timeout: int) -> dict:
+                return {
+                    "ok": True,
+                    "subtitle_streams": [
+                        {"index": 2, "codec_type": "subtitle", "codec_name": "subrip", "language": "eng", "title": "English"}
+                    ],
+                }
+
+            report = audit_strm_embedded_subtitles(
+                [str(strm_root)],
+                expected_episode_count=1,
+                probe_runner=fake_probe,
+            )
+
+            self.assertFalse(report["ok"])
+            self.assertIn("embedded_chinese_subtitle_missing", report["blockers"])
+            self.assertEqual(report["summary"]["missing_chinese_embedded_subtitle_count"], 1)
+
+    def test_strm_embedded_subtitle_audit_blocks_when_probe_tool_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            strm_root = Path(tmp) / "strm" / "series" / "9号秘事 (2014) {tmdbid=61746}" / "Season 08"
+            strm_root.mkdir(parents=True)
+            (strm_root / "9号秘事 - S08E01.strm").write_text("/已整理/series/9号秘事 (2014) {tmdbid=61746}/Season 8/E01.mkv", encoding="utf-8")
+
+            report = audit_strm_embedded_subtitles(
+                [str(strm_root)],
+                expected_episode_count=1,
+                probe_binary="/definitely/missing/ffprobe",
+            )
+
+            self.assertFalse(report["ok"])
+            self.assertIn("media_probe_tool_missing", report["blockers"])
 
     def test_strm_verify_blocks_wrong_target_prefix(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

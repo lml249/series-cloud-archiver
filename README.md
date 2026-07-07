@@ -477,7 +477,7 @@ PYTHONPATH=src python3 -m series_cloud_archiver finalize-remediation-run \
   --output reports/finalize-remediation-run.json
 ```
 
-确认只读计划后，才加 `--execute-readonly` 批量执行允许列表里的诊断命令。runner 只接受 `strm-verify`、`strm-nfo-language-audit`、`emby-media-updated` 局部 STRM 路径通知/验证、`mv3-cloud-duplicate-video-cleanup` dry-run、`mv3-cloud-browse`、`mv3-cloud-search`、`qb-orphan-torrent-cleanup-preview`、`mp-cleanup-preview` 这类只读/预览命令；它会把每条命令的输出强制写到 `--output-dir`，并阻断任何 `--approve-*` 审批参数。它不会转存、整理、生成 STRM、刮削、触发 Emby 全库扫描、删除云盘文件、删除 qB、删除 hlink 或删除 source。
+确认只读计划后，才加 `--execute-readonly` 批量执行允许列表里的诊断命令。runner 只接受 `strm-verify`、`strm-embedded-subtitle-audit`、`strm-nfo-language-audit`、`emby-media-updated` 局部 STRM 路径通知/验证、`mv3-cloud-duplicate-video-cleanup` dry-run、`mv3-cloud-browse`、`mv3-cloud-search`、`qb-orphan-torrent-cleanup-preview`、`mp-cleanup-preview` 这类只读/预览命令；它会把每条命令的输出强制写到 `--output-dir`，并阻断任何 `--approve-*` 审批参数。它不会转存、整理、生成 STRM、刮削、触发 Emby 全库扫描、删除云盘文件、删除 qB、删除 hlink 或删除 source。
 
 如果类别是 `emby_strm_mismatch`，修复计划会先复核 STRM 集数和中文 NFO，再只把 Emby 容器看到的 STRM 侧路径传给 `emby-media-updated` 做局部通知和验证。这个类别不能使用 `/已整理`、`/未整理` 或裸 `/series` 云盘实体路径；只要 Emby 仍看不到完整集数，就继续保留在 finalize 阻断项，不能进入清理审批。
 
@@ -541,7 +541,7 @@ PYTHONPATH=src python3 -m series_cloud_archiver batch-review-report \
   --output /example/app/series-cloud-archiver/outputs/current-20260629/batch-review-YYYYMMDD.csv
 ```
 
-`--post-cleanup-report` 可以接 `cloud-hlink-cleanup-execute`、`cloud-hlink-orphan-cleanup-execute`、`qb-orphan-torrent-cleanup-preview`、`no-hash-local-absent-verify`、`mp-cleanup-verify`、`strm-verify`、`strm-nfo-language-audit`、`emby-media-updated` 等 JSON 报告；只有 qB、hlink/source、STRM、中文 NFO、Emby 这些门禁证据合并后全部为绿，复核表才会标成 `done_cleanup_verified`。
+`--post-cleanup-report` 可以接 `cloud-hlink-cleanup-execute`、`cloud-hlink-orphan-cleanup-execute`、`qb-orphan-torrent-cleanup-preview`、`no-hash-local-absent-verify`、`mp-cleanup-verify`、`strm-verify`、`strm-embedded-subtitle-audit`、`strm-nfo-language-audit`、`emby-media-updated` 等 JSON 报告；只有 qB、hlink/source、STRM、视频内封中文字幕、中文 NFO、Emby 这些门禁证据合并后全部为绿，复核表才会标成 `done_cleanup_verified`。
 
 常见 `decision` 含义：
 
@@ -1307,7 +1307,19 @@ PYTHONPATH=src python3 -m series_cloud_archiver mv3-organize-transfer-from-brows
 
 整理转存成功后，下一步必须先验证两边：云盘媒体目录只应该有视频和可播放用字幕旁挂，不能有 `.nfo/.jpg/.jpeg/.png/.webp`；STRM 目录才是后续刮削和 Emby 入库对象。也就是说，删除本地 hlink 或 qB 种子前，至少要同时拿到 `mv3-cloud-browse`、`mv3-cloud-media-sidecar-verify`、`strm-verify` 和局部 Emby 验证报告。
 
-如果本地资源是否保留取决于中文字幕，先额外跑只读字幕旁挂审计。这个审计只检查云盘实体目录中的 `.ass/.srt/.ssa/.sub/.idx/.sup/.vtt` 等外部字幕旁挂；它不会证明视频内嵌字幕存在，也不会写云盘、STRM、MP、Emby、qB 或本地文件：
+如果本地资源是否保留取决于中文字幕，自动清理门禁必须以视频文件内封中文字幕流为准，不以 `.ass/.srt/.ssa/.sub/.idx/.sup/.vtt` 等外挂字幕旁挂为满足条件。外挂字幕旁挂只能作为辅助线索；资源只有外挂字幕、视频内部没有中文/简中/繁中/`chi`/`zho`/`chs`/`cht` 等字幕流时，必须保留本地并进入人工复核或换源。
+
+先对 STRM 侧目标做只读内封字幕审计。这个命令读取 STRM 指向的视频目标，用 `ffprobe` 或 `mediainfo` 检查媒体流；它不会写云盘、STRM、MP、Emby、qB 或本地文件：
+
+```bash
+PYTHONPATH=src python3 -m series_cloud_archiver strm-embedded-subtitle-audit \
+  --strm-root /volume4/mv3/strm/series/9号秘事\ \(2014\)\ \{tmdbid=61746\}/Season\ 8 \
+  --expected-episode-count 6 \
+  --format json \
+  --output reports/embedded-subtitle-audit.json
+```
+
+如果只想排查云盘实体目录是否还保留了外挂字幕旁挂，可以额外跑下面的辅助审计。它只检查云盘实体目录中的外部字幕旁挂；它不会证明视频内封字幕存在，也不能作为自动清理通过条件：
 
 ```bash
 PYTHONPATH=src python3 -m series_cloud_archiver mv3-cloud-media-sidecar-batch-verify \
@@ -1318,7 +1330,7 @@ PYTHONPATH=src python3 -m series_cloud_archiver mv3-cloud-media-sidecar-batch-ve
   --output reports/cloud-subtitle-sidecar-audit.json
 ```
 
-对于分享接收后已经能在 browse 报告里看到字幕旁挂的条目，MV3 整理请求会开启 `copy_subtitles`，并在整理后复核目标字幕旁挂数量；如果源侧有字幕但 `/已整理` 目标没有保留下来，runner 会阻断该项进入 finalize/cleanup。
+对于分享接收后已经能在 browse 报告里看到外挂字幕旁挂的条目，MV3 整理请求会开启 `copy_subtitles`，并在整理后复核目标字幕旁挂数量；如果源侧有外挂字幕但 `/已整理` 目标没有保留下来，runner 会阻断该项进入 finalize/cleanup。但这仍然只是“旁挂保留”门禁，不能替代视频内封中文字幕流审计。
 
 批量场景不要再把 `batch-finalize-plan` 里的命令一条条手工复制执行。先生成 finalize plan，再交给 `batch-finalize-run` 按顺序跑门禁：
 
@@ -1344,7 +1356,7 @@ PYTHONPATH=src python3 -m series_cloud_archiver batch-finalize-run \
   --output reports/batch-finalize-run-sample.json
 ```
 
-`batch-finalize-run` 会逐部剧季执行 `strm-verify -> mv3-cloud-duplicate-video-cleanup dry-run -> mp-scrape-strm -> strm-nfo-language-audit -> emby-media-updated -> cloud-hlink-cleanup-preview`。任何一步失败都会停止当前项并写报告；默认不会删除云盘重复视频、Emby 旧条目、qB、种子文件或 hlink。MoviePilot 和 Emby 如果挂载路径不同，finalize plan 用 `--mp-strm-root` 给 MoviePilot，用 `--service-strm-root` 给 Emby。
+`batch-finalize-run` 会逐部剧季执行 `strm-verify -> mv3-cloud-duplicate-video-cleanup dry-run -> strm-embedded-subtitle-audit -> mp-scrape-strm -> strm-nfo-language-audit -> emby-media-updated -> cloud-hlink-cleanup-preview`。任何一步失败都会停止当前项并写报告；默认不会删除云盘重复视频、Emby 旧条目、qB、种子文件或 hlink。MoviePilot 和 Emby 如果挂载路径不同，finalize plan 用 `--mp-strm-root` 给 MoviePilot，用 `--service-strm-root` 给 Emby。运行环境没有 `ffprobe`/`mediainfo` 时，内封字幕审计会以 `media_probe_tool_missing` 阻断清理。
 
 三个删除动作分开审批：
 

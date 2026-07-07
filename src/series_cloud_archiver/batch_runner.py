@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from .cleanup_verify import audit_strm_nfo_language, verify_strm_paths
+from .cleanup_verify import audit_strm_embedded_subtitles, audit_strm_nfo_language, verify_strm_paths
 from .emby import delete_stale_emby_paths, notify_and_verify_emby_media_updated
 from .hlink_cleanup import (
     cleanup_empty_hlink_root,
@@ -82,6 +82,7 @@ PRIOR_REVIEW_DECISION_RANK = {
 class BatchFinalizeActions:
     verify_strm: Callable[..., Dict[str, object]] = verify_strm_paths
     cloud_duplicate_cleanup: Callable[..., Dict[str, object]] = cleanup_mv3_cloud_duplicate_videos
+    audit_embedded_subtitles: Callable[..., Dict[str, object]] = audit_strm_embedded_subtitles
     scrape_mp_strm: Callable[..., Dict[str, object]] = scrape_mp_strm_path
     audit_nfo_language: Callable[..., Dict[str, object]] = audit_strm_nfo_language
     emby_media_updated: Callable[..., Dict[str, object]] = notify_and_verify_emby_media_updated
@@ -639,6 +640,8 @@ def run_batch_finalize(
     scrape_timeout: int = 120,
     nfo_min_chinese_ratio: float = 0.35,
     nfo_sample_limit: int = 50,
+    embedded_subtitle_probe_binary: str = "",
+    embedded_subtitle_probe_timeout: int = 45,
     actions: Optional[BatchFinalizeActions] = None,
 ) -> Dict[str, object]:
     """Execute post-transfer gates from a finalize plan.
@@ -677,6 +680,8 @@ def run_batch_finalize(
                 scrape_timeout=scrape_timeout,
                 nfo_min_chinese_ratio=nfo_min_chinese_ratio,
                 nfo_sample_limit=nfo_sample_limit,
+                embedded_subtitle_probe_binary=embedded_subtitle_probe_binary,
+                embedded_subtitle_probe_timeout=embedded_subtitle_probe_timeout,
                 actions=actions,
             )
         except Exception as exc:  # pragma: no cover - exact exception classes depend on external services
@@ -720,6 +725,8 @@ def run_batch_finalize(
             "scrape_timeout": scrape_timeout,
             "nfo_min_chinese_ratio": nfo_min_chinese_ratio,
             "nfo_sample_limit": nfo_sample_limit,
+            "embedded_subtitle_probe_binary": embedded_subtitle_probe_binary,
+            "embedded_subtitle_probe_timeout": embedded_subtitle_probe_timeout,
         },
         "items": rows,
         "safety": (
@@ -1250,6 +1257,8 @@ def _run_finalize_item(
     scrape_timeout: int,
     nfo_min_chinese_ratio: float,
     nfo_sample_limit: int,
+    embedded_subtitle_probe_binary: str,
+    embedded_subtitle_probe_timeout: int,
     actions: BatchFinalizeActions,
 ) -> Dict[str, object]:
     title = str(item.get("title") or "")
@@ -1408,6 +1417,20 @@ def _run_finalize_item(
             ):
                 row["status"] = "failed_strm_verify_after_cloud_duplicate_cleanup"
                 return row
+
+    if not _append_stage(
+        row,
+        _stage_report_path(output_dir, report_prefix, "06-embedded-subtitle"),
+        "strm_embedded_subtitle_audit",
+        actions.audit_embedded_subtitles(
+            strm_roots=[strm_root],
+            expected_episode_count=expected_count,
+            probe_binary=embedded_subtitle_probe_binary,
+            probe_timeout=embedded_subtitle_probe_timeout,
+        ),
+    ):
+        row["status"] = "failed_embedded_subtitle"
+        return row
 
     if execute_scrape:
         if not _config_value(config, "mp_base_url") or not _config_value(config, "mp_token"):
@@ -2635,6 +2658,15 @@ def _finalize_commands(
             ),
         },
         {
+            "stage": "strm_embedded_subtitle_audit",
+            "output": f"{report_prefix}-embedded-subtitle.json",
+            "command": (
+                f"PYTHONPATH=src python3 -m series_cloud_archiver strm-embedded-subtitle-audit "
+                f"--strm-root {strm_q} --expected-episode-count {expected_count} "
+                f"--format json --output {report_prefix}-embedded-subtitle.json"
+            ),
+        },
+        {
             "stage": "mp_scrape_strm",
             "output": f"{report_prefix}-mp-scrape.json",
             "command": (
@@ -3423,6 +3455,21 @@ def _post_cleanup_gate_summaries_from_finalize_item(item: Dict[str, object]) -> 
                 "reports": "batch-finalize-run:strm_nfo_language_audit",
             }
         )
+    if _finalize_stage_ok(stages, {"strm_embedded_subtitle_audit"}):
+        reports.append(
+            {
+                "mode": "post-cleanup-gate-summary",
+                "source_mode": "batch-finalize-run:strm_embedded_subtitle_audit",
+                "title": title,
+                "tmdbid": tmdbid,
+                "season": season,
+                "status": "post_cleanup_gates_partial",
+                "embedded_subtitle_ok": "true",
+                "embedded_subtitles_required": "true",
+                "blockers": [],
+                "reports": "batch-finalize-run:strm_embedded_subtitle_audit",
+            }
+        )
     if _finalize_stage_ok(stages, {"emby_media_updated_verify", "emby_media_updated_verify_after_stale_delete"}):
         reports.append(
             {
@@ -3476,6 +3523,8 @@ def _post_cleanup_gate_item(report: Dict[str, object]) -> Dict[str, object]:
         return _post_cleanup_item_from_emby_verify(report)
     if mode == "strm-verify":
         return _post_cleanup_item_from_strm_verify(report)
+    if mode == "strm-embedded-subtitle-audit":
+        return _post_cleanup_item_from_embedded_subtitle_audit(report)
     if mode == "cloud-hlink-cleanup-execute":
         return _post_cleanup_item_from_hlink_cleanup_execute(report)
     if mode == "cloud-hlink-orphan-cleanup-execute":
@@ -3540,6 +3589,30 @@ def _post_cleanup_item_from_strm_verify(report: Dict[str, object]) -> Dict[str, 
         "episode_count": int(combined.get("episode_count") or expected.get("episode_count") or 0),
         "blockers": _string_list(report.get("blockers")),
         "reports": "strm-verify",
+    }
+
+
+def _post_cleanup_item_from_embedded_subtitle_audit(report: Dict[str, object]) -> Dict[str, object]:
+    expected = report.get("expected") if isinstance(report.get("expected"), dict) else {}
+    roots = report.get("roots") if isinstance(report.get("roots"), list) else []
+    summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
+    identity = _post_cleanup_identity_from_paths(_paths_from_strm_roots(roots))
+    strm_file_count = int(summary.get("strm_file_count") or 0)
+    ok_count = int(summary.get("files_with_chinese_embedded_subtitle_count") or 0)
+    missing_count = int(summary.get("missing_chinese_embedded_subtitle_count") or 0)
+    probe_failed_count = int(summary.get("probe_failed_count") or 0)
+    return {
+        "mode": "post-cleanup-gate-summary",
+        "source_mode": "strm-embedded-subtitle-audit",
+        "title": report.get("title", ""),
+        "tmdbid": identity[0],
+        "season": identity[1],
+        "status": "post_cleanup_gates_partial",
+        "embedded_subtitle_ok": _bool_string(bool(report.get("ok")) and strm_file_count > 0 and ok_count == strm_file_count and missing_count == 0 and probe_failed_count == 0),
+        "embedded_subtitles_required": "true",
+        "episode_count": int(summary.get("episode_count") or expected.get("expected_episode_count") or 0),
+        "blockers": _string_list(report.get("blockers")),
+        "reports": "strm-embedded-subtitle-audit",
     }
 
 
@@ -3808,7 +3881,7 @@ def _merge_post_cleanup_items(left: Dict[str, object], right: Dict[str, object])
             reports.extend(part for part in str(value or "").split("; ") if part)
             merged[key] = "; ".join(dict.fromkeys(reports))
             continue
-        if key in {"qb_remaining", "hlink_exists", "source_exists", "strm_ok", "nfo_ok", "emby_ok", "mp_history_remaining"}:
+        if key in {"qb_remaining", "hlink_exists", "source_exists", "strm_ok", "nfo_ok", "emby_ok", "embedded_subtitle_ok", "embedded_subtitles_required", "mp_history_remaining"}:
             merged[key] = _merge_gate_value(merged.get(key), value)
             continue
         if key == "episode_count":
@@ -3851,13 +3924,16 @@ def _post_cleanup_gate_values_verified(item: Dict[str, object]) -> bool:
     }
     if str(item.get("mp_history_remaining") or "0").lower() not in {"", "0"}:
         return False
+    if str(item.get("embedded_subtitles_required") or "").lower() == "true":
+        expected_values["embedded_subtitle_ok"] = "true"
     return all(str(item.get(key) or "").lower() == expected for key, expected in expected_values.items())
 
 
 def _post_cleanup_verified_result(item: Dict[str, object]) -> str:
     episode_count = int(item.get("episode_count") or 0)
     episode_text = f"{episode_count}/{episode_count}" if episode_count else "已"
-    return f"已完成清理：qB 种子不存在；本地 hlink/source 均不存在；STRM {episode_text} 完整；NFO 中文审计通过；Emby 验证通过"
+    subtitle_text = "；视频内封中文字幕通过" if str(item.get("embedded_subtitles_required") or "").lower() == "true" else ""
+    return f"已完成清理：qB 种子不存在；本地 hlink/source 均不存在；STRM {episode_text} 完整{subtitle_text}；NFO 中文审计通过；Emby 验证通过"
 
 
 def _post_cleanup_partial_result(item: Dict[str, object]) -> str:
@@ -3867,9 +3943,12 @@ def _post_cleanup_partial_result(item: Dict[str, object]) -> str:
         ("hlink_exists", "hlink 删除", "false"),
         ("source_exists", "source 删除", "false"),
         ("strm_ok", "STRM 完整性", "true"),
+        ("embedded_subtitle_ok", "视频内封中文字幕", "true") if str(item.get("embedded_subtitles_required") or "").lower() == "true" else ("", "", ""),
         ("nfo_ok", "NFO 中文审计", "true"),
         ("emby_ok", "Emby 验证", "true"),
     ):
+        if not key:
+            continue
         if str(item.get(key) or "").lower() != expected:
             missing.append(label)
     return "清理后证据未凑齐：" + "、".join(missing)
@@ -3881,7 +3960,7 @@ def _post_cleanup_status(item: Dict[str, object]) -> str:
         return _merged_post_cleanup_status(item)
     if mode == "cloud-hlink-cleanup-execute":
         return "cleanup_executed_verified" if bool(item.get("ok")) else "cleanup_execute_failed"
-    if mode in {"mp-cleanup-verify", "no-hash-local-absent-verify", "strm-verify", "strm-nfo-language-audit", "emby-refresh-verify", "emby-media-updated"}:
+    if mode in {"mp-cleanup-verify", "no-hash-local-absent-verify", "strm-verify", "strm-embedded-subtitle-audit", "strm-nfo-language-audit", "emby-refresh-verify", "emby-media-updated"}:
         return f"{mode}_ok" if bool(item.get("ok")) else f"{mode}_failed"
     return str(item.get("status") or "")
 

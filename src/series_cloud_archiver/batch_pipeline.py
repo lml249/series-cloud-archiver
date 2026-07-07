@@ -116,6 +116,8 @@ def run_batch_pipeline(
     scrape_timeout: int = 120,
     nfo_min_chinese_ratio: float = 0.35,
     nfo_sample_limit: int = 50,
+    embedded_subtitle_probe_binary: str = "",
+    embedded_subtitle_probe_timeout: int = 45,
     actions: Optional[BatchPipelineActions] = None,
 ) -> JsonDict:
     """Run the safe batch state machine and persist every stage report.
@@ -356,6 +358,8 @@ def run_batch_pipeline(
             scrape_timeout=scrape_timeout,
             nfo_min_chinese_ratio=nfo_min_chinese_ratio,
             nfo_sample_limit=nfo_sample_limit,
+            embedded_subtitle_probe_binary=embedded_subtitle_probe_binary,
+            embedded_subtitle_probe_timeout=embedded_subtitle_probe_timeout,
             actions=actions.finalize_actions,
         )
         phases.append(_write_phase(pipeline_dir, "13-finalize-run", finalize_run_report, ok=bool(finalize_run_report.get("ok"))))
