@@ -19,6 +19,7 @@ scan_files() {
       -path './outputs' -prune -o \
       -path './artifacts' -prune -o \
       -path './backups' -prune -o \
+      -path './.runtime' -prune -o \
       -path './.pytest_cache' -prune -o \
       -path './.ruff_cache' -prune -o \
       -path './.mypy_cache' -prune -o \
