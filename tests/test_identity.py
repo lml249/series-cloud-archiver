@@ -362,7 +362,7 @@ class IdentityResolveTest(unittest.TestCase):
                     "season": 1,
                     "expected_count": 3,
                     "expected_episodes": [1, 2, 3],
-                    "source_paths": ["/volume3/volume3/hlink/TV/难哄 (2025)/Season 1"],
+                    "source_paths": ["/example-hlink/TV/难哄 (2025)/Season 1"],
                 }
             ]
         }
@@ -371,12 +371,12 @@ class IdentityResolveTest(unittest.TestCase):
                 "Type": "Series",
                 "Id": "emby-series-1",
                 "Name": "难哄",
-                "Path": "/volume3/hlink/TV/难哄 (2025)",
+                "Path": "/example-hlink/TV/难哄 (2025)",
                 "ProviderIds": {"Tmdb": "250060", "Tvdb": "437909"},
             },
             {
                 "Type": "Episode",
-                "Path": "/volume3/hlink/TV/难哄 (2025)/Season 1/E01.mkv",
+                "Path": "/example-hlink/TV/难哄 (2025)/Season 1/E01.mkv",
                 "ProviderIds": {"Tmdb": "250060"},
             },
         ]
@@ -413,7 +413,7 @@ class IdentityResolveTest(unittest.TestCase):
                     "season": 1,
                     "expected_count": 3,
                     "expected_episodes": [1, 2, 3],
-                    "source_paths": ["/volume3/hlink/TV/难哄 (2025)/Season 1"],
+                    "source_paths": ["/example-hlink/TV/难哄 (2025)/Season 1"],
                 }
             ]
         }
@@ -422,7 +422,7 @@ class IdentityResolveTest(unittest.TestCase):
                 "Type": "Series",
                 "Id": "wrong-series",
                 "Name": "难哄",
-                "Path": "/volume3/hlink/TV/难哄 特别版 (2025)",
+                "Path": "/example-hlink/TV/难哄 特别版 (2025)",
                 "ProviderIds": {"Tmdb": "250060"},
             }
         ]

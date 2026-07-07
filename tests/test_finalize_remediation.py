@@ -140,7 +140,7 @@ class FinalizeRemediationPlanTest(unittest.TestCase):
                     "expected_episode_count": 33,
                     "finalize_status": "failed_emby_media_updated",
                     "finalize_blockers": "emby_strm_records_missing; emby_strm_episode_count_mismatch",
-                    "strm_root": "/volume4/volume4/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1",
+                    "strm_root": "/example-host/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1",
                     "cloud_media_path": "/已整理/未识别/南部档案 (2026) {tmdbid=278605}/Season 1",
                 }
             ],
@@ -155,8 +155,8 @@ class FinalizeRemediationPlanTest(unittest.TestCase):
                     "status": "failed_emby_media_updated",
                     "blockers": ["emby_strm_records_missing", "emby_strm_episode_count_mismatch"],
                     "expected_episode_count": 33,
-                    "strm_root": "/volume4/volume4/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1",
-                    "service_strm_root": "/volume4/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1",
+                    "strm_root": "/example-host/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1",
+                    "service_strm_root": "/example-service/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1",
                     "cloud_season_path": "/已整理/未识别/南部档案 (2026) {tmdbid=278605}/Season 1",
                     "required_target_prefix": "/已整理/未识别/南部档案 (2026) {tmdbid=278605}/Season 1",
                 }
@@ -168,13 +168,13 @@ class FinalizeRemediationPlanTest(unittest.TestCase):
         command_text = "\n".join(str(command.get("command", "")) for command in row["commands"])
 
         self.assertEqual(row["category"], "emby_strm_mismatch")
-        self.assertEqual(row["service_strm_root"], "/volume4/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1")
+        self.assertEqual(row["service_strm_root"], "/example-service/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1")
         self.assertIn("strm-verify", command_text)
         self.assertIn("strm-nfo-language-audit", command_text)
         self.assertIn("emby-media-updated", command_text)
-        self.assertIn("--updated-path '/volume4/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}'", command_text)
-        self.assertIn("--updated-path '/volume4/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1'", command_text)
-        self.assertIn("--strm-path-prefix '/volume4/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1'", command_text)
+        self.assertIn("--updated-path '/example-service/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}'", command_text)
+        self.assertIn("--updated-path '/example-service/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1'", command_text)
+        self.assertIn("--strm-path-prefix '/example-service/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1'", command_text)
         self.assertIn("--expected-episode-count 33", command_text)
         self.assertNotIn("--approve-", command_text)
 
@@ -301,7 +301,7 @@ class FinalizeRemediationPlanTest(unittest.TestCase):
                                 "stage": "strm_nfo_language_audit_readonly",
                                 "command": (
                                     "PYTHONPATH=src python3 -m series_cloud_archiver strm-nfo-language-audit "
-                                    "--strm-root '/volume4/volume4/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1' "
+                                    "--strm-root '/example-host/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1' "
                                     "--expected-nfo-count 33 --format json --output nfo.json"
                                 ),
                             },
@@ -309,9 +309,9 @@ class FinalizeRemediationPlanTest(unittest.TestCase):
                                 "stage": "emby_media_updated_verify_readonly",
                                 "command": (
                                     "PYTHONPATH=src python3 -m series_cloud_archiver emby-media-updated --env-file /safe/.env "
-                                    "--title 南部档案 --updated-path '/volume4/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}' "
-                                    "--updated-path '/volume4/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1' "
-                                    "--strm-path-prefix '/volume4/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1' "
+                                    "--title 南部档案 --updated-path '/example-service/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}' "
+                                    "--updated-path '/example-service/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1' "
+                                    "--strm-path-prefix '/example-service/mv3/strm/未识别/南部档案 (2026) {tmdbid=278605}/Season 1' "
                                     "--expected-episode-count 33 --expected-episode-min 1 --expected-episode-max 33 "
                                     "--format json --output emby.json"
                                 ),

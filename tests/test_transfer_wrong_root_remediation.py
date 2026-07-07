@@ -214,7 +214,7 @@ class TransferWrongRootRemediationTest(unittest.TestCase):
                     "blockers": "strm_written_to_unrecognized_root",
                     "cloud_media_path": "/已整理/未识别/法证先锋 (2008) {tmdbid=286997}/Season 2",
                     "strm_root": "/host/mv3/strm/未识别/法证先锋 (2008) {tmdbid=286997}/Season 2",
-                    "source_paths": "/volume3/hlink/TV/法证先锋/Season 02",
+                    "source_paths": "/example-hlink/TV/法证先锋/Season 02",
                 },
                 {
                     "decision": "manual_review_transfer_failed",

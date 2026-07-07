@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path, PurePosixPath
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from .cleanup_verify import rewrite_strm_targets
+from .cleanup_verify import ProbeRunner, audit_embedded_subtitle_targets, rewrite_strm_targets
 from .path_safety import looks_like_strm_side_path
 
 
@@ -483,6 +483,139 @@ def browse_mv3_cloud_folder(
         "warnings": warnings,
         "safety": "readonly cloud browse only; cloud storage is used only for transfer and STRM generation, and scraping must happen against the STRM library side. No organize transfer, rename, STRM generation, qBittorrent action, hlink deletion, or filesystem deletion is performed",
     }
+
+
+def audit_mv3_cloud_embedded_subtitles(
+    base_url: str,
+    token: str,
+    *,
+    path: str = "",
+    folder_id: str = "",
+    title: str = "",
+    storage: str = "115-default",
+    expected_episode_count: int = 0,
+    expected_episode_min: int = 0,
+    expected_episode_max: int = 0,
+    limit: int = 1150,
+    timeout: int = 60,
+    probe_binary: str = "",
+    probe_timeout: int = 45,
+    probe_runner: Optional[ProbeRunner] = None,
+) -> Dict[str, object]:
+    warnings: List[str] = []
+    blockers: List[str] = []
+    client = MV3Client(base_url, token, timeout=timeout)
+    normalized_path = _normalize_cloud_path(path) if path else ""
+    folder_id = str(folder_id or "")
+    if not normalized_path and not folder_id:
+        blockers.append("cloud_path_or_folder_id_required")
+
+    info: Dict[str, object] = {}
+    info_status = 0
+    info_content_type = ""
+    if normalized_path:
+        info, info_status, info_content_type = _read_cloud_info_status(client, "", normalized_path, storage)
+        if info and not folder_id:
+            folder_id = _extract_folder_id(info)
+        if not info:
+            warnings.append("path_info_not_found")
+
+    folder_payload: object = {}
+    browse_status = 0
+    browse_content_type = ""
+    rows: List[Dict[str, object]] = []
+    if folder_id:
+        folder_payload, browse_status, browse_content_type = _read_cloud_folder_status(client, folder_id, storage, limit)
+        rows = _cloud_rows(folder_payload)
+    if not rows and folder_id:
+        warnings.append("no_cloud_items_found")
+    if _mv3_license_required_payload(folder_payload):
+        warnings.append("mv3_license_required")
+
+    video_rows = [row for row in rows if _cloud_item_kind(row) == "file" and _cloud_item_media_kind(row) == "video"]
+    targets: List[Dict[str, object]] = []
+    for row in video_rows:
+        name = _cloud_name(row)
+        source_path = _cloud_join_path(normalized_path, name) if normalized_path else str(_first_raw_present(row, ["path", "source_path"]) or name)
+        pickcode = _first_raw_present(row, ["pc", "pickcode", "pick_code", "pickCode"])
+        target = ""
+        if source_path and pickcode:
+            target = f"{base_url.rstrip('/')}/redirect?{urllib.parse.urlencode({'path': source_path, 'pickcode': pickcode})}"
+        targets.append(
+            {
+                "name": name,
+                "episode": _episode_number_from_text(name),
+                "file_id": _cloud_file_id(row),
+                "target_path": source_path,
+                "probe_target": target,
+            }
+        )
+
+    audit = audit_embedded_subtitle_targets(
+        targets,
+        title=title,
+        expected_episode_count=expected_episode_count,
+        expected_episode_min=expected_episode_min,
+        expected_episode_max=expected_episode_max,
+        probe_binary=probe_binary,
+        probe_timeout=probe_timeout,
+        probe_runner=probe_runner,
+        mode="mv3-cloud-embedded-subtitle-audit",
+    )
+    audit["ok"] = bool(audit.get("ok")) and not blockers
+    audit["path"] = normalized_path
+    audit["folder_id"] = folder_id
+    audit["storage"] = storage
+    audit["endpoint"] = {"method": "GET", "path": "/api/v1/files/cloud/browse"}
+    audit["http"] = {
+        "browse_status": browse_status,
+        "browse_content_type": browse_content_type,
+        "info_status": info_status,
+        "info_content_type": info_content_type,
+    }
+    audit["blockers"] = sorted(set([str(item) for item in audit.get("blockers", [])] + blockers))
+    audit["warnings"] = sorted(set([str(item) for item in audit.get("warnings", [])] + warnings))
+    audit["summary"] = {
+        **(audit.get("summary") if isinstance(audit.get("summary"), dict) else {}),
+        "cloud_video_file_count": len(video_rows),
+        "probe_target_present_count": sum(1 for item in targets if str(item.get("probe_target") or "")),
+    }
+    audit["safety"] = (
+        "readonly MV3 cloud staging embedded-subtitle audit before organize/STRM generation; it may build "
+        "temporary redirect probe URLs in memory from raw pickcodes, but the report does not write pickcodes "
+        "or redirect URLs. External subtitle sidecars do not satisfy this gate. No organize transfer, STRM "
+        "generation, scraping, Emby request, qBittorrent action, cloud media move/delete, hlink deletion, or "
+        "local source deletion is performed"
+    )
+    return audit
+
+
+def render_mv3_cloud_embedded_subtitle_audit(report: Dict[str, object], output_format: str) -> str:
+    if output_format == "json":
+        return json.dumps(report, ensure_ascii=False, indent=2)
+    summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
+    lines = [
+        "# MV3 Cloud Embedded Subtitle Audit",
+        "",
+        f"- OK: `{bool(report.get('ok'))}`",
+        f"- Path: `{report.get('path', '')}`",
+        f"- Videos: `{summary.get('cloud_video_file_count', 0)}`",
+        f"- Episodes: `{summary.get('episode_count', 0)}`",
+        f"- Files with embedded Chinese subtitles: `{summary.get('files_with_chinese_embedded_subtitle_count', 0)}`",
+        f"- Missing embedded Chinese subtitles: `{summary.get('missing_chinese_embedded_subtitle_count', 0)}`",
+        f"- Probe failures: `{summary.get('probe_failed_count', 0)}`",
+        f"- Probe targets present: `{summary.get('probe_target_present_count', 0)}`",
+        "- Safety: readonly staging media-stream audit before organize; sidecar subtitles do not satisfy this gate.",
+    ]
+    blockers = report.get("blockers")
+    if isinstance(blockers, list) and blockers:
+        lines.extend(["", "## Blockers", ""])
+        lines.extend(f"- `{blocker}`" for blocker in blockers)
+    warnings = report.get("warnings")
+    if isinstance(warnings, list) and warnings:
+        lines.extend(["", "## Warnings", ""])
+        lines.extend(f"- `{warning}`" for warning in warnings)
+    return "\n".join(lines)
 
 
 def normalize_mv3_received_season_folder(

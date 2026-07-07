@@ -279,6 +279,8 @@ def run_batch_pipeline(
             timeout=transfer_timeout,
             transfer_timeout=organize_timeout,
             host_strm_root=host_strm_root,
+            embedded_subtitle_probe_binary=embedded_subtitle_probe_binary,
+            embedded_subtitle_probe_timeout=embedded_subtitle_probe_timeout,
             actions=actions.transfer_actions,
         )
         phases.append(_write_phase(pipeline_dir, "08-transfer-run", transfer_run_report, ok=bool(transfer_run_report.get("ok"))))
@@ -417,6 +419,8 @@ def run_batch_pipeline(
             "approve_receive": approve_receive,
             "approve_transfer": approve_transfer,
             "preflight_staging": preflight_staging,
+            "embedded_subtitle_probe_binary": embedded_subtitle_probe_binary,
+            "embedded_subtitle_probe_timeout": embedded_subtitle_probe_timeout,
             "run_finalize_stage": run_finalize_stage,
             "finalize_offset": finalize_offset,
             "finalize_limit": finalize_limit,

@@ -10,6 +10,7 @@ from series_cloud_archiver.cli import main
 from series_cloud_archiver.mv3 import (
     MV3Client,
     add_mv3_offline_task,
+    audit_mv3_cloud_embedded_subtitles,
     browse_mv3_cloud_folder,
     batch_verify_mv3_cloud_media_sidecars,
     check_mv3_offline_manifest_status,
@@ -27,6 +28,7 @@ from series_cloud_archiver.mv3 import (
     render_mv3_capabilities_report,
     render_mv3_cloud_browse_report,
     render_mv3_cloud_duplicate_video_cleanup_report,
+    render_mv3_cloud_embedded_subtitle_audit,
     render_mv3_cloud_media_sidecar_batch_verify_report,
     render_mv3_cloud_media_sidecar_cleanup_report,
     render_mv3_cloud_media_sidecar_verify_report,
@@ -2232,6 +2234,133 @@ class MV3ProbeTest(unittest.TestCase):
         self.assertEqual(report["summary"]["episode_count"], 2)
         self.assertEqual([item["media_kind"] for item in report["items"]], ["video", "subtitle_sidecar", "video", "subtitle_sidecar"])
         self.assertEqual(report["summary"]["missing_in_range"], [])
+
+    def test_cloud_embedded_subtitle_audit_uses_pickcode_without_writing_it_to_report(self) -> None:
+        class FakeResponse:
+            status = 200
+
+            def __init__(self, payload):
+                self.payload = payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, _exc_type, _exc, _tb):
+                return False
+
+            def read(self, _limit=-1):
+                return json.dumps(self.payload).encode("utf-8")
+
+            @property
+            def headers(self):
+                return {"Content-Type": "application/json"}
+
+        def fake_urlopen(request, timeout):
+            if "/api/v1/files/cloud/info?" in request.full_url:
+                return FakeResponse({"success": True, "data": {"file_name": "Demo", "file_id": "folder-1", "is_dir": True}})
+            if "/api/v1/files/cloud/browse?" in request.full_url:
+                return FakeResponse(
+                    {
+                        "success": True,
+                        "data": {
+                            "items": [
+                                {"name": "Demo.S01E01.mkv", "fid": "video-1", "is_dir": False, "pc": "secret-pickcode", "s": 1000}
+                            ]
+                        },
+                    }
+                )
+            raise AssertionError(f"unexpected url: {request.full_url}")
+
+        def fake_probe(_tool, target, _timeout):
+            parsed = urllib.parse.urlparse(target)
+            query = urllib.parse.parse_qs(parsed.query)
+            self.assertEqual(query.get("pickcode"), ["secret-pickcode"])
+            self.assertIn("%2F%E6%9C%AA%E6%95%B4%E7%90%86%2FDemo%2FDemo.S01E01.mkv", target)
+            return {
+                "ok": True,
+                "subtitle_streams": [
+                    {"index": 2, "codec_type": "subtitle", "codec_name": "subrip", "language": "zho", "title": "简体中文"}
+                ],
+            }
+
+        with patch("urllib.request.urlopen", fake_urlopen):
+            report = audit_mv3_cloud_embedded_subtitles(
+                "http://mv3.example",
+                "token",
+                path="/未整理/Demo",
+                title="Demo",
+                expected_episode_count=1,
+                expected_episode_min=1,
+                expected_episode_max=1,
+                probe_runner=fake_probe,
+            )
+
+        rendered = render_mv3_cloud_embedded_subtitle_audit(report, "json")
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["summary"]["files_with_chinese_embedded_subtitle_count"], 1)
+        self.assertEqual(report["items"][0]["target_path"], "/未整理/Demo/Demo.S01E01.mkv")
+        self.assertNotIn("secret-pickcode", rendered)
+        self.assertNotIn("pickcode=", rendered)
+
+    def test_cloud_embedded_subtitle_audit_rejects_sidecar_only_subtitles(self) -> None:
+        class FakeResponse:
+            status = 200
+
+            def __init__(self, payload):
+                self.payload = payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, _exc_type, _exc, _tb):
+                return False
+
+            def read(self, _limit=-1):
+                return json.dumps(self.payload).encode("utf-8")
+
+            @property
+            def headers(self):
+                return {"Content-Type": "application/json"}
+
+        def fake_urlopen(request, timeout):
+            if "/api/v1/files/cloud/info?" in request.full_url:
+                return FakeResponse({"success": True, "data": {"file_name": "Demo", "file_id": "folder-1", "is_dir": True}})
+            if "/api/v1/files/cloud/browse?" in request.full_url:
+                return FakeResponse(
+                    {
+                        "success": True,
+                        "data": {
+                            "items": [
+                                {"name": "Demo.S01E01.mkv", "fid": "video-1", "is_dir": False, "pc": "secret-pickcode", "s": 1000},
+                                {"name": "Demo.S01E01.zh.ass", "fid": "sub-1", "is_dir": False, "s": 10},
+                            ]
+                        },
+                    }
+                )
+            raise AssertionError(f"unexpected url: {request.full_url}")
+
+        def fake_probe(_tool, _target, _timeout):
+            return {
+                "ok": True,
+                "subtitle_streams": [
+                    {"index": 2, "codec_type": "subtitle", "codec_name": "subrip", "language": "eng", "title": "English"}
+                ],
+            }
+
+        with patch("urllib.request.urlopen", fake_urlopen):
+            report = audit_mv3_cloud_embedded_subtitles(
+                "http://mv3.example",
+                "token",
+                path="/未整理/Demo",
+                title="Demo",
+                expected_episode_count=1,
+                probe_runner=fake_probe,
+            )
+
+        self.assertFalse(report["ok"])
+        self.assertIn("embedded_chinese_subtitle_missing", report["blockers"])
+        self.assertEqual(report["summary"]["cloud_video_file_count"], 1)
+        self.assertEqual(report["summary"]["missing_chinese_embedded_subtitle_count"], 1)
 
     def test_cloud_search_reports_folders_and_redacts_sensitive_fields(self) -> None:
         seen = []

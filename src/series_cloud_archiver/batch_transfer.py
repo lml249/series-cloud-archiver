@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
 from .mv3 import (
+    audit_mv3_cloud_embedded_subtitles,
     browse_mv3_cloud_folder,
     ensure_mv3_115_path,
     execute_mv3_organize_transfer_from_browse_report,
@@ -21,6 +22,7 @@ TransferFunc = Callable[..., Dict[str, object]]
 class BatchTransferActions:
     receive_share: TransferFunc = receive_mv3_share
     browse_cloud: TransferFunc = browse_mv3_cloud_folder
+    audit_embedded_subtitles: TransferFunc = audit_mv3_cloud_embedded_subtitles
     organize_transfer: TransferFunc = execute_mv3_organize_transfer_from_browse_report
     ensure_path: Optional[TransferFunc] = None
 
@@ -42,6 +44,8 @@ def run_batch_transfer(
     timeout: int = 60,
     transfer_timeout: int = 180,
     host_strm_root: str = "",
+    embedded_subtitle_probe_binary: str = "",
+    embedded_subtitle_probe_timeout: int = 45,
     actions: Optional[BatchTransferActions] = None,
 ) -> Dict[str, object]:
     actions = actions or BatchTransferActions(ensure_path=ensure_mv3_115_path)
@@ -70,6 +74,8 @@ def run_batch_transfer(
                 timeout=timeout,
                 transfer_timeout=transfer_timeout,
                 host_strm_root=host_strm_root,
+                embedded_subtitle_probe_binary=embedded_subtitle_probe_binary,
+                embedded_subtitle_probe_timeout=embedded_subtitle_probe_timeout,
             )
         )
 
@@ -82,6 +88,7 @@ def run_batch_transfer(
         "organized_items": sum(1 for item in results if item.get("organize_ok")),
         "dry_run_items": sum(1 for item in results if item.get("status") == "approval_required"),
         "failed_items": sum(1 for item in results if str(item.get("status") or "").startswith("failed")),
+        "manual_review_items": sum(1 for item in results if str(item.get("status") or "").startswith("manual_review")),
         "staging_preflight_items": sum(1 for item in results if item.get("staging_preflight_ok") is not None),
         "staging_target_ensure_items": sum(1 for item in results if item.get("staging_target_ensure_ok") is not None),
         "settings": {
@@ -94,13 +101,16 @@ def run_batch_transfer(
             "storage": storage,
             "limit": limit,
             "host_strm_root": host_strm_root,
+            "embedded_subtitle_probe_binary": embedded_subtitle_probe_binary,
+            "embedded_subtitle_probe_timeout": embedded_subtitle_probe_timeout,
             "title_filters": filters,
         },
         "items": results,
         "safety": (
             "batch transfer runner is approval-gated: receive requires approve_receive=True and organize transfer "
             "requires approve_transfer=True. With receive approval it may ensure the staging root exists, receive to "
-            "that staging root, browse cloud folders, and ask MV3 to organize videos plus STRM under approved roots. "
+            "that staging root, browse cloud folders, run a readonly embedded Chinese subtitle-stream audit against "
+            "actual staging video files, and only after that ask MV3 to organize videos plus STRM under approved roots. "
             "It does not scrape cloud media, refresh Emby, touch qBittorrent, delete hlinks/source files, or clean "
             "local storage. With preflight_staging=True and no receive approval it only browses the expected staging "
             "target paths."
@@ -120,7 +130,8 @@ def render_batch_transfer_run(report: Dict[str, object], output_format: str) -> 
         f"- Organized: `{report.get('organized_items', 0)}`",
         f"- Dry-run approval rows: `{report.get('dry_run_items', 0)}`",
         f"- Failed: `{report.get('failed_items', 0)}`",
-        "- Safety: approval-gated receive/organize only; no scrape, Emby refresh, qB action, hlink/source deletion, or local cleanup.",
+        f"- Manual review: `{report.get('manual_review_items', 0)}`",
+        "- Safety: approval-gated receive/organize only after staging embedded Chinese subtitle audit; no scrape, Emby refresh, qB action, hlink/source deletion, or local cleanup.",
         "",
         "| Status | Title | TMDB | S | Receive | Browse | Organize | Reason |",
         "| --- | --- | ---: | ---: | --- | --- | --- | --- |",
@@ -171,6 +182,8 @@ def _run_transfer_item(
     timeout: int,
     transfer_timeout: int,
     host_strm_root: str,
+    embedded_subtitle_probe_binary: str,
+    embedded_subtitle_probe_timeout: int,
 ) -> Dict[str, object]:
     title = str(item.get("title") or "")
     tmdbid = int(item.get("tmdbid") or 0)
@@ -192,6 +205,7 @@ def _run_transfer_item(
         "organize_request_ok": False,
         "organize_recovered_after_request_failure": False,
         "post_verify_ok": False,
+        "embedded_subtitle_ok": False,
         "blockers": [],
         "warnings": [],
         "stage_reports": {},
@@ -307,6 +321,32 @@ def _run_transfer_item(
         row["status"] = "failed_received_browse"
         row["blockers"] = _report_blockers(browse_report) or ["received_browse_failed"]
         return row
+
+    embedded_subtitle_report = actions.audit_embedded_subtitles(
+        _config_value(config, "mv3_base_url"),
+        _config_value(config, "mv3_token"),
+        path=str(browse_report.get("path") or ""),
+        folder_id=str(browse_report.get("folder_id") or ""),
+        title=title,
+        storage=storage,
+        expected_episode_count=expected_count,
+        expected_episode_min=expected_min,
+        expected_episode_max=expected_max,
+        limit=1150,
+        timeout=timeout,
+        probe_binary=embedded_subtitle_probe_binary,
+        probe_timeout=embedded_subtitle_probe_timeout,
+    )
+    embedded_subtitle_path = _stage_report_path(output_dir, prefix, "staging-embedded-subtitle")
+    _write_json(embedded_subtitle_path, embedded_subtitle_report)
+    row["stage_reports"]["staging_embedded_subtitle"] = str(embedded_subtitle_path)
+    row["embedded_subtitle_ok"] = bool(embedded_subtitle_report.get("ok"))
+    if not row["embedded_subtitle_ok"]:
+        row["status"] = "manual_review_missing_embedded_chinese_subtitles"
+        row["blockers"] = _report_blockers(embedded_subtitle_report) or ["embedded_chinese_subtitle_missing"]
+        row["warnings"] = sorted(set(_string_list(row.get("warnings")) + ["staging_kept_unorganized_requires_manual_review"]))
+        return row
+
     if not approve_transfer:
         row["status"] = "transfer_approval_required"
         row["blockers"] = ["transfer_approval_required"]

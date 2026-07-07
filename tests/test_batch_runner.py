@@ -410,6 +410,7 @@ class TransferFakeActions:
         direct_received_browse_missing: bool = False,
         receive_already_completed: bool = False,
         staging_preexists: bool = False,
+        embedded_subtitle_ok: bool = True,
     ) -> None:
         self.calls: list[tuple[str, dict]] = []
         self.duplicate_after_organize = duplicate_after_organize
@@ -421,6 +422,7 @@ class TransferFakeActions:
         self.direct_received_browse_missing = direct_received_browse_missing
         self.receive_already_completed = receive_already_completed
         self.staging_preexists = staging_preexists
+        self.embedded_subtitle_ok = embedded_subtitle_ok
         self.organized = False
         self.received = False
 
@@ -710,6 +712,28 @@ class TransferFakeActions:
             "warnings": [],
         }
 
+    def audit_embedded_subtitles(self, *args: object, **kwargs: object) -> dict:
+        self.calls.append(("embedded-subtitle", {"args": list(args), "kwargs": kwargs}))
+        return {
+            "mode": "mv3-cloud-embedded-subtitle-audit",
+            "ok": self.embedded_subtitle_ok,
+            "path": kwargs.get("path", ""),
+            "folder_id": kwargs.get("folder_id", ""),
+            "expected": {
+                "sidecar_subtitles_satisfy_requirement": False,
+            },
+            "summary": {
+                "target_count": 36,
+                "cloud_video_file_count": 36,
+                "episode_count": 36,
+                "files_with_chinese_embedded_subtitle_count": 36 if self.embedded_subtitle_ok else 0,
+                "missing_chinese_embedded_subtitle_count": 0 if self.embedded_subtitle_ok else 36,
+                "probe_failed_count": 0,
+            },
+            "blockers": [] if self.embedded_subtitle_ok else ["embedded_chinese_subtitle_missing"],
+            "warnings": [],
+        }
+
     def organize_transfer(self, *args: object, **kwargs: object) -> dict:
         self.calls.append(("organize", {"args": list(args), "kwargs": kwargs}))
         self.organized = True
@@ -815,6 +839,7 @@ class BatchRunnerTest(unittest.TestCase):
                 actions=BatchTransferActions(
                     receive_share=actions.receive_share,
                     browse_cloud=actions.browse_cloud,
+                    audit_embedded_subtitles=actions.audit_embedded_subtitles,
                     organize_transfer=actions.organize_transfer,
                 ),
             )
@@ -838,6 +863,7 @@ class BatchRunnerTest(unittest.TestCase):
                 actions=BatchTransferActions(
                     receive_share=actions.receive_share,
                     browse_cloud=actions.browse_cloud,
+                    audit_embedded_subtitles=actions.audit_embedded_subtitles,
                     organize_transfer=actions.organize_transfer,
                 ),
             )
@@ -878,6 +904,7 @@ class BatchRunnerTest(unittest.TestCase):
                 actions=BatchTransferActions(
                     receive_share=actions.receive_share,
                     browse_cloud=actions.browse_cloud,
+                    audit_embedded_subtitles=actions.audit_embedded_subtitles,
                     organize_transfer=actions.organize_transfer,
                     ensure_path=actions.ensure_path,
                 ),
@@ -891,21 +918,23 @@ class BatchRunnerTest(unittest.TestCase):
         self.assertTrue(report["ok"])
         self.assertEqual(report["received_items"], 1)
         self.assertEqual(report["organized_items"], 1)
-        self.assertEqual([call[0] for call in actions.calls], ["browse", "ensure", "receive", "browse", "organize", "browse", "browse"])
+        self.assertEqual([call[0] for call in actions.calls], ["browse", "ensure", "receive", "browse", "embedded-subtitle", "organize", "browse", "browse"])
         self.assertEqual(actions.calls[0][1]["kwargs"]["path"], "/未整理/折腰")
         self.assertEqual(actions.calls[1][1]["args"][2], "/未整理")
         self.assertEqual(actions.calls[2][1]["kwargs"]["target_path"], "/未整理")
         self.assertEqual(actions.calls[2][1]["kwargs"]["channels"], ["pansou"])
         self.assertEqual(actions.calls[3][1]["kwargs"]["path"], "/未整理/折腰")
-        self.assertEqual(actions.calls[4][1]["kwargs"]["target_dir"], "/已整理")
-        self.assertEqual(actions.calls[4][1]["kwargs"]["strm_dir"], "/strm")
-        self.assertEqual(actions.calls[5][1]["kwargs"]["path"], "/已整理/series/折腰 {tmdbid=296753}/Season 1")
-        self.assertEqual(actions.calls[6][1]["kwargs"]["path"], "/未整理/折腰")
+        self.assertEqual(actions.calls[4][1]["kwargs"]["path"], "/未整理/折腰")
+        self.assertEqual(actions.calls[4][1]["kwargs"]["expected_episode_count"], 36)
+        self.assertEqual(actions.calls[5][1]["kwargs"]["target_dir"], "/已整理")
+        self.assertEqual(actions.calls[5][1]["kwargs"]["strm_dir"], "/strm")
+        self.assertEqual(actions.calls[6][1]["kwargs"]["path"], "/已整理/series/折腰 {tmdbid=296753}/Season 1")
+        self.assertEqual(actions.calls[7][1]["kwargs"]["path"], "/未整理/折腰")
         self.assertEqual(report["items"][0]["status"], "organized_requires_finalize")
         self.assertIn("staging_preflight", report["items"][0]["stage_reports"])
         self.assertIn("staging_target_ensure", report["items"][0]["stage_reports"])
         self.assertIn("strm_output_verify", report["items"][0]["stage_reports"])
-        self.assertEqual(len(stage_files), 8)
+        self.assertEqual(len(stage_files), 9)
 
     def test_batch_transfer_run_blocks_when_source_subtitles_are_lost_after_organize(self) -> None:
         actions = TransferFakeActions(subtitle_lost_after_organize=True)
@@ -933,6 +962,7 @@ class BatchRunnerTest(unittest.TestCase):
                 actions=BatchTransferActions(
                     receive_share=actions.receive_share,
                     browse_cloud=actions.browse_cloud,
+                    audit_embedded_subtitles=actions.audit_embedded_subtitles,
                     organize_transfer=actions.organize_transfer,
                     ensure_path=actions.ensure_path,
                 ),
@@ -942,6 +972,38 @@ class BatchRunnerTest(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertEqual(item["status"], "failed_post_organize_verify")
         self.assertIn("organized_subtitle_sidecars_missing", item["blockers"])
+
+    def test_batch_transfer_run_blocks_before_organize_without_staging_embedded_chinese_subtitles(self) -> None:
+        actions = TransferFakeActions(embedded_subtitle_ok=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            preview = Path(tmp) / "preview.json"
+            preview.write_text(
+                json.dumps({"ok": True, "episodes": list(range(1, 37)), "video_file_count": 36}),
+                encoding="utf-8",
+            )
+            report = run_batch_transfer(
+                self._receive_plan(str(preview)),
+                output_dir=tmp,
+                config=FinalizeFakeConfig(),
+                approve_receive=True,
+                approve_transfer=True,
+                actions=BatchTransferActions(
+                    receive_share=actions.receive_share,
+                    browse_cloud=actions.browse_cloud,
+                    audit_embedded_subtitles=actions.audit_embedded_subtitles,
+                    organize_transfer=actions.organize_transfer,
+                    ensure_path=actions.ensure_path,
+                ),
+            )
+
+        item = report["items"][0]
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["manual_review_items"], 1)
+        self.assertEqual(item["status"], "manual_review_missing_embedded_chinese_subtitles")
+        self.assertIn("embedded_chinese_subtitle_missing", item["blockers"])
+        self.assertIn("staging_embedded_subtitle", item["stage_reports"])
+        self.assertIn("staging_kept_unorganized_requires_manual_review", item["warnings"])
+        self.assertNotIn("organize", [call[0] for call in actions.calls])
 
     def test_batch_transfer_run_blocks_when_expected_staging_path_exists_before_receive(self) -> None:
         actions = TransferFakeActions(staging_preexists=True)
@@ -955,6 +1017,7 @@ class BatchRunnerTest(unittest.TestCase):
                 actions=BatchTransferActions(
                     receive_share=actions.receive_share,
                     browse_cloud=actions.browse_cloud,
+                    audit_embedded_subtitles=actions.audit_embedded_subtitles,
                     organize_transfer=actions.organize_transfer,
                 ),
             )
@@ -989,6 +1052,7 @@ class BatchRunnerTest(unittest.TestCase):
                 actions=BatchTransferActions(
                     receive_share=actions.receive_share,
                     browse_cloud=actions.browse_cloud,
+                    audit_embedded_subtitles=actions.audit_embedded_subtitles,
                     organize_transfer=actions.organize_transfer,
                     ensure_path=fail_ensure,
                 ),
@@ -1022,6 +1086,7 @@ class BatchRunnerTest(unittest.TestCase):
                 actions=BatchTransferActions(
                     receive_share=actions.receive_share,
                     browse_cloud=actions.browse_cloud,
+                    audit_embedded_subtitles=actions.audit_embedded_subtitles,
                     organize_transfer=actions.organize_transfer,
                 ),
             )
@@ -1061,6 +1126,7 @@ class BatchRunnerTest(unittest.TestCase):
                 actions=BatchTransferActions(
                     receive_share=actions.receive_share,
                     browse_cloud=actions.browse_cloud,
+                    audit_embedded_subtitles=actions.audit_embedded_subtitles,
                     organize_transfer=actions.organize_transfer,
                 ),
             )
@@ -1090,6 +1156,7 @@ class BatchRunnerTest(unittest.TestCase):
                 actions=BatchTransferActions(
                     receive_share=actions.receive_share,
                     browse_cloud=actions.browse_cloud,
+                    audit_embedded_subtitles=actions.audit_embedded_subtitles,
                     organize_transfer=actions.organize_transfer,
                 ),
             )
@@ -1121,6 +1188,7 @@ class BatchRunnerTest(unittest.TestCase):
                 actions=BatchTransferActions(
                     receive_share=actions.receive_share,
                     browse_cloud=actions.browse_cloud,
+                    audit_embedded_subtitles=actions.audit_embedded_subtitles,
                     organize_transfer=actions.organize_transfer,
                 ),
             )
@@ -1148,6 +1216,7 @@ class BatchRunnerTest(unittest.TestCase):
                 actions=BatchTransferActions(
                     receive_share=actions.receive_share,
                     browse_cloud=actions.browse_cloud,
+                    audit_embedded_subtitles=actions.audit_embedded_subtitles,
                     organize_transfer=actions.organize_transfer,
                 ),
             )
@@ -1185,6 +1254,7 @@ class BatchRunnerTest(unittest.TestCase):
                 actions=BatchTransferActions(
                     receive_share=actions.receive_share,
                     browse_cloud=actions.browse_cloud,
+                    audit_embedded_subtitles=actions.audit_embedded_subtitles,
                     organize_transfer=actions.organize_transfer,
                 ),
             )

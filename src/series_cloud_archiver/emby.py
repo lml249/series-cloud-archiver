@@ -1513,7 +1513,7 @@ def _stale_host_check(stale_prefix: str, stale_path_prefixes: Sequence[str], sta
     host_prefix = host_prefixes[index] if index < len(host_prefixes) else host_prefixes[-1] if host_prefixes else ""
     if not host_prefix:
         return {"stale_prefix": stale_prefix, "host_path": "", "exists": False, "blocked": True}
-    # The host path must be a direct mapping for the same stale root, not a broad parent such as /volume3.
+    # The host path must be a direct mapping for the same stale root, not a broad parent such as /example-hlink.
     if not (Path(host_prefix).name and Path(stale_prefix).name and Path(host_prefix).name == Path(stale_prefix).name):
         return {"stale_prefix": stale_prefix, "host_path": host_prefix, "exists": False, "blocked": True}
     return {

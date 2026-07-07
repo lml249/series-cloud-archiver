@@ -296,6 +296,22 @@ class BatchPipelineTest(unittest.TestCase):
                     "warnings": [],
                 }
 
+            def audit_embedded_subtitles(self, *args, **kwargs):
+                transfer_calls.append(("embedded-subtitle", args, kwargs))
+                return {
+                    "mode": "mv3-cloud-embedded-subtitle-audit",
+                    "ok": True,
+                    "summary": {
+                        "target_count": 10,
+                        "episode_count": 10,
+                        "files_with_chinese_embedded_subtitle_count": 10,
+                        "missing_chinese_embedded_subtitle_count": 0,
+                        "probe_failed_count": 0,
+                    },
+                    "blockers": [],
+                    "warnings": [],
+                }
+
         def fail_preview(*_args, **_kwargs):
             raise AssertionError("share preview should be reused, not executed")
 
@@ -347,6 +363,10 @@ class BatchPipelineTest(unittest.TestCase):
             def organize_transfer(self, *args, **kwargs):
                 transfer_calls.append(("organize", args, kwargs))
                 raise AssertionError("organize should not run during staging preflight")
+
+            def audit_embedded_subtitles(self, *args, **kwargs):
+                transfer_calls.append(("embedded-subtitle", args, kwargs))
+                raise AssertionError("embedded subtitle audit should not run during staging preflight")
 
         with tempfile.TemporaryDirectory() as tmp:
             report = run_batch_pipeline(
@@ -424,6 +444,21 @@ class BatchPipelineTest(unittest.TestCase):
                     "ok": False,
                     "blockers": ["mv3_transfer_request_failed"],
                     "warnings": ["mv3_transfer_request_failed:timeout:timed out"],
+                }
+
+            def audit_embedded_subtitles(self, *args, **kwargs):
+                return {
+                    "mode": "mv3-cloud-embedded-subtitle-audit",
+                    "ok": True,
+                    "summary": {
+                        "target_count": 10,
+                        "episode_count": 10,
+                        "files_with_chinese_embedded_subtitle_count": 10,
+                        "missing_chinese_embedded_subtitle_count": 0,
+                        "probe_failed_count": 0,
+                    },
+                    "blockers": [],
+                    "warnings": [],
                 }
 
         with tempfile.TemporaryDirectory() as tmp:

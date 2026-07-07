@@ -39,6 +39,7 @@ PRESERVED_PREVIEW_REVIEW_DECISIONS = {
     "done_already_cleaned_noop",
     "done_cleanup_executed",
     "done_cleanup_verified",
+    "manual_review_missing_embedded_chinese_subtitles",
     "manual_review_preview_blocked",
     "manual_review_transfer_failed",
     "ready_for_cleanup_approval",
@@ -53,6 +54,7 @@ FINALIZE_BLOCKING_REVIEW_DECISIONS = {
     "done_already_cleaned_noop",
     "done_cleanup_executed",
     "done_cleanup_verified",
+    "manual_review_missing_embedded_chinese_subtitles",
     "manual_review_preview_blocked",
     "manual_review_transfer_failed",
     "ready_for_cleanup_approval",
@@ -68,6 +70,7 @@ PRIOR_REVIEW_DECISION_RANK = {
     "ready_for_cleanup_approval": 80,
     "blocked_after_finalize_gates": 75,
     "ready_for_finalize_gates": 70,
+    "manual_review_missing_embedded_chinese_subtitles": 68,
     "manual_review_transfer_failed": 65,
     "blocked_after_transfer_run": 60,
     "ready_for_transfer_approval": 55,
@@ -4225,6 +4228,8 @@ def _review_decision(
         return "ready_for_finalize_gates"
     if transfer_status == "transfer_approval_required":
         return "ready_for_transfer_approval"
+    if transfer_status == "manual_review_missing_embedded_chinese_subtitles":
+        return "manual_review_missing_embedded_chinese_subtitles"
     if transfer_status.startswith("failed_"):
         return "manual_review_transfer_failed"
     if transfer_status:
@@ -4300,6 +4305,8 @@ def _review_next_action(decision: str, reasons: Sequence[str]) -> str:
         return "生成 receive plan，审批后由批量 runner 接收并整理"
     if decision == "ready_for_transfer_approval":
         return "复核 receive/browse 报告后，可显式批准 MV3 整理和 STRM 生成"
+    if decision == "manual_review_missing_embedded_chinese_subtitles":
+        return "staging 实体视频缺少内封中文字幕或无法验证；不要整理生成 STRM，不要清理本地，人工换源或显式处理 staging"
     if decision == "manual_review_transfer_failed":
         return "转存或整理失败；换分享源/重新搜索后再跑，不要清理本地"
     if decision == "blocked_after_transfer_run":
@@ -4338,6 +4345,7 @@ def _review_transfer_last_stage(item: Dict[str, object]) -> str:
     stage_order = [
         "share_receive",
         "received_browse",
+        "staging_embedded_subtitle",
         "organize_transfer",
         "organized_browse_verify",
         "staging_browse_verify",

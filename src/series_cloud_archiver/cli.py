@@ -124,6 +124,7 @@ from .moviepilot import (
 )
 from .mv3 import (
     add_mv3_offline_task,
+    audit_mv3_cloud_embedded_subtitles,
     batch_verify_mv3_cloud_media_sidecars,
     browse_mv3_cloud_folder,
     cleanup_mv3_cloud_duplicate_videos,
@@ -148,6 +149,7 @@ from .mv3 import (
     render_mv3_capabilities_report,
     render_mv3_cloud_browse_report,
     render_mv3_cloud_duplicate_video_cleanup_report,
+    render_mv3_cloud_embedded_subtitle_audit,
     render_mv3_cloud_index_plan_report,
     render_mv3_cloud_media_sidecar_batch_verify_report,
     render_mv3_cloud_media_sidecar_cleanup_report,
@@ -690,6 +692,22 @@ def build_parser() -> argparse.ArgumentParser:
     strm_embedded_subtitle_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     strm_embedded_subtitle_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
 
+    mv3_embedded_subtitle_parser = subcommands.add_parser("mv3-cloud-embedded-subtitle-audit", help="Readonly MV3 cloud staging embedded Chinese subtitle-stream audit before organize")
+    mv3_embedded_subtitle_parser.add_argument("--env-file", required=True, help="Local env file; never commit real values")
+    mv3_embedded_subtitle_parser.add_argument("--path", default="", help="MV3 cloud staging path, normally under /未整理")
+    mv3_embedded_subtitle_parser.add_argument("--folder-id", default="", help="MV3 cloud folder id; optional when --path resolves")
+    mv3_embedded_subtitle_parser.add_argument("--title", default="", help="Title for reporting")
+    mv3_embedded_subtitle_parser.add_argument("--storage", default="115-default", help="MV3 cloud storage slug")
+    mv3_embedded_subtitle_parser.add_argument("--expected-episode-count", type=int, default=0, help="Expected distinct episode count")
+    mv3_embedded_subtitle_parser.add_argument("--expected-episode-min", type=int, default=0, help="Expected first episode number")
+    mv3_embedded_subtitle_parser.add_argument("--expected-episode-max", type=int, default=0, help="Expected last episode number")
+    mv3_embedded_subtitle_parser.add_argument("--limit", type=int, default=1150, help="Cloud browse item limit")
+    mv3_embedded_subtitle_parser.add_argument("--timeout", type=int, default=60, help="MV3 request timeout")
+    mv3_embedded_subtitle_parser.add_argument("--probe-bin", default="", help="ffprobe or mediainfo binary; defaults to PATH auto-detection")
+    mv3_embedded_subtitle_parser.add_argument("--probe-timeout", type=int, default=45, help="Per-file media probe timeout in seconds")
+    mv3_embedded_subtitle_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    mv3_embedded_subtitle_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
+
     strm_target_rewrite_parser = subcommands.add_parser("strm-target-rewrite", help="Dry-run or rewrite local STRM target paths from one cloud prefix to another")
     strm_target_rewrite_parser.add_argument("--title", required=True, help="Series title for reporting")
     strm_target_rewrite_parser.add_argument("--strm-root", required=True, help="One STRM-side root to rewrite")
@@ -1119,6 +1137,8 @@ def build_parser() -> argparse.ArgumentParser:
     batch_transfer_run_parser.add_argument("--storage", default="115-default", help="MV3 cloud storage slug")
     batch_transfer_run_parser.add_argument("--timeout", type=int, default=60, help="Per-request timeout in seconds")
     batch_transfer_run_parser.add_argument("--transfer-timeout", type=int, default=180, help="MV3 organize transfer timeout in seconds")
+    batch_transfer_run_parser.add_argument("--embedded-subtitle-probe-bin", default="", help="ffprobe or mediainfo binary for required staging embedded Chinese subtitle-stream gate")
+    batch_transfer_run_parser.add_argument("--embedded-subtitle-probe-timeout", type=int, default=45, help="Per-file staging embedded subtitle probe timeout in seconds")
     batch_transfer_run_parser.add_argument("--preflight-staging", action="store_true", help="Readonly-browse expected staging paths without receiving shares")
     batch_transfer_run_parser.add_argument("--approve-receive", action="store_true", help="Required: actually receive approved share items to staging")
     batch_transfer_run_parser.add_argument("--approve-transfer", action="store_true", help="Required: actually ask MV3 to organize received items and generate STRM")
@@ -1475,7 +1495,7 @@ def build_parser() -> argparse.ArgumentParser:
     organize_transfer_staged_local_map_parser = subcommands.add_parser("mv3-organize-transfer-from-staged-local-map", help="Stage local source files into an MV3-visible directory, then execute approved MV3 organize transfer from the staged mapping")
     organize_transfer_staged_local_map_parser.add_argument("--env-file", required=True, help="Local env file; never commit real values")
     organize_transfer_staged_local_map_parser.add_argument("--mapping-file", required=True, help="JSON mapping with items containing source_path, tmdb_id/tmdbid, season, and episode")
-    organize_transfer_staged_local_map_parser.add_argument("--staging-host-dir", required=True, help="Host directory mounted into the MV3 container, e.g. /volume4/volume4/mv3/movecache")
+    organize_transfer_staged_local_map_parser.add_argument("--staging-host-dir", required=True, help="Host directory mounted into the MV3 container, e.g. /example-host/mv3/movecache")
     organize_transfer_staged_local_map_parser.add_argument("--staging-container-dir", required=True, help="Same directory as seen by MV3, e.g. /movecache")
     organize_transfer_staged_local_map_parser.add_argument("--staging-subdir", required=True, help="Relative staging subdirectory for this run")
     organize_transfer_staged_local_map_parser.add_argument("--target-dir", required=True, help="MV3 organize root, e.g. /已整理; MV3 adds media categories such as series")
@@ -3004,6 +3024,32 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(rendered)
         return 0 if report.get("ok") else 1
 
+    if args.command == "mv3-cloud-embedded-subtitle-audit":
+        config = config_from_env(args.env_file, [])
+        if not config.mv3_base_url or not config.mv3_token:
+            parser.error("mv3-cloud-embedded-subtitle-audit requires MV3_BASE_URL and MV3_API_TOKEN")
+        report = audit_mv3_cloud_embedded_subtitles(
+            config.mv3_base_url,
+            config.mv3_token,
+            path=args.path,
+            folder_id=args.folder_id,
+            title=args.title,
+            storage=args.storage,
+            expected_episode_count=args.expected_episode_count,
+            expected_episode_min=args.expected_episode_min,
+            expected_episode_max=args.expected_episode_max,
+            limit=args.limit,
+            timeout=args.timeout,
+            probe_binary=args.probe_bin,
+            probe_timeout=args.probe_timeout,
+        )
+        rendered = render_mv3_cloud_embedded_subtitle_audit(report, args.format)
+        if args.output:
+            _write_text_output(args.output, rendered)
+        else:
+            print(rendered)
+        return 0 if report.get("ok") else 1
+
     if args.command == "strm-target-rewrite":
         report = rewrite_strm_targets(
             title=args.title,
@@ -3791,6 +3837,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             storage=args.storage,
             timeout=args.timeout,
             transfer_timeout=args.transfer_timeout,
+            embedded_subtitle_probe_binary=args.embedded_subtitle_probe_bin,
+            embedded_subtitle_probe_timeout=args.embedded_subtitle_probe_timeout,
         )
         rendered = render_batch_transfer_run(report, args.format)
         if args.output:

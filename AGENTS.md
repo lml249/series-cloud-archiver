@@ -17,3 +17,9 @@ When operating on a real media library, use the owning service first:
 - Emby refresh and stale/local source verification must go through this project's Emby CLI/API wrappers. For migrations, prefer `emby-media-updated` on STRM-side paths; full-library `emby-refresh-verify` is slow and requires explicit approval.
 - qBittorrent should be queried through this project for matching, seed-age gates, and `. !qB` audits.
 - Direct shell/file/cloud manipulation is only a fallback after the project or upstream service lacks the needed capability. Prefer adding the missing capability to the project, testing it, committing it, pushing it, and deploying it before using a manual fallback.
+
+## Public Safety Path Rule
+
+This is a public repository. Do not add real DSM, local machine, download, hlink, source, STRM, or app deployment paths to `src/`, `tests/`, README examples, or other tracked docs. Use stable placeholders such as `/example-app/...`, `/example-host/...`, `/example-service/...`, `/example-hlink/...`, `/example-source/...`, or `/example-downloads/...`.
+
+New tests and CLI help text must also use these placeholders. Before committing, run `bash scripts/validate-plan.sh`; the public safety scan intentionally fails on real-looking DSM volume paths, user-home paths, mount/download paths, private IPs, pickcodes, tokens, cookies, and other secrets.
