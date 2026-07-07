@@ -69,6 +69,8 @@ CHINESE_SUBTITLE_TEXT_MARKERS = (
     "cantonese",
 )
 
+EMBEDDED_SUBTITLE_POLICIES = {"required", "auto", "disabled"}
+
 ProbeRunner = Callable[[str, str, int], Dict[str, object]]
 
 
@@ -325,9 +327,11 @@ def audit_strm_embedded_subtitles(
     probe_binary: str = "",
     probe_timeout: int = 45,
     probe_runner: Optional[ProbeRunner] = None,
+    embedded_subtitle_policy: str = "required",
 ) -> Dict[str, object]:
     blockers: List[str] = []
     warnings: List[str] = []
+    policy = _normalize_embedded_subtitle_policy(embedded_subtitle_policy)
     blocked_cloud_media_roots = cloud_media_paths(strm_roots)
     blocked_non_strm_roots = non_strm_side_paths(strm_roots)
     probe_tool = _resolve_embedded_subtitle_probe_tool(probe_binary, probe_runner)
@@ -349,6 +353,7 @@ def audit_strm_embedded_subtitles(
             probe_tool=probe_tool,
             probe_timeout=probe_timeout,
             probe_runner=probe_runner,
+            embedded_subtitle_policy=policy,
         )
         for path in strm_roots
     ]
@@ -365,11 +370,14 @@ def audit_strm_embedded_subtitles(
         }
     )
     files_with_chinese = sum(int(item.get("files_with_chinese_embedded_subtitle_count") or 0) for item in roots)
+    files_with_chinese_audio = sum(int(item.get("files_with_chinese_audio_count") or 0) for item in roots)
+    files_with_chinese_audio_or_subtitle = sum(int(item.get("files_with_chinese_audio_or_embedded_subtitle_count") or 0) for item in roots)
     missing_chinese = sum(int(item.get("missing_chinese_embedded_subtitle_count") or 0) for item in roots)
+    missing_required_chinese = sum(int(item.get("missing_required_chinese_subtitle_count") or 0) for item in roots)
     probe_failed = sum(int(item.get("probe_failed_count") or 0) for item in roots)
     if expected_episode_count > 0 and len(total_episodes) != expected_episode_count:
         blockers.append("strm_embedded_subtitle_episode_count_mismatch")
-    if missing_chinese:
+    if missing_required_chinese:
         blockers.append("embedded_chinese_subtitle_missing")
     if probe_failed:
         blockers.append("embedded_subtitle_probe_failed")
@@ -385,9 +393,11 @@ def audit_strm_embedded_subtitles(
             "probe_binary": probe_binary,
             "resolved_probe_tool": probe_tool,
             "probe_timeout": probe_timeout,
+            "embedded_subtitle_policy": policy,
             "blocked_cloud_media_roots": blocked_cloud_media_roots,
             "blocked_non_strm_roots": blocked_non_strm_roots,
             "sidecar_subtitles_satisfy_requirement": False,
+            "chinese_audio_satisfies_requirement_when_policy_auto": policy == "auto",
         },
         "summary": {
             "root_count": len(roots),
@@ -395,7 +405,10 @@ def audit_strm_embedded_subtitles(
             "episode_count": len(total_episodes),
             "episodes": total_episodes,
             "files_with_chinese_embedded_subtitle_count": files_with_chinese,
+            "files_with_chinese_audio_count": files_with_chinese_audio,
+            "files_with_chinese_audio_or_embedded_subtitle_count": files_with_chinese_audio_or_subtitle,
             "missing_chinese_embedded_subtitle_count": missing_chinese,
+            "missing_required_chinese_subtitle_count": missing_required_chinese,
             "probe_failed_count": probe_failed,
         },
         "roots": roots,
@@ -420,9 +433,11 @@ def audit_embedded_subtitle_targets(
     probe_timeout: int = 45,
     probe_runner: Optional[ProbeRunner] = None,
     mode: str = "embedded-subtitle-target-audit",
+    embedded_subtitle_policy: str = "required",
 ) -> Dict[str, object]:
     blockers: List[str] = []
     warnings: List[str] = []
+    policy = _normalize_embedded_subtitle_policy(embedded_subtitle_policy)
     probe_tool = _resolve_embedded_subtitle_probe_tool(probe_binary, probe_runner)
     if not targets:
         blockers.append("embedded_subtitle_targets_required")
@@ -435,6 +450,7 @@ def audit_embedded_subtitle_targets(
             probe_tool=probe_tool,
             probe_timeout=probe_timeout,
             probe_runner=probe_runner,
+            embedded_subtitle_policy=policy,
         )
         for item in targets
         if isinstance(item, dict)
@@ -447,7 +463,10 @@ def audit_embedded_subtitle_targets(
         }
     )
     files_with_chinese = sum(1 for item in items if item.get("has_chinese_embedded_subtitle"))
-    missing_chinese = sum(1 for item in items if "embedded_chinese_subtitle_missing" in item.get("blockers", []))
+    files_with_chinese_audio = sum(1 for item in items if item.get("has_chinese_audio"))
+    files_with_chinese_audio_or_subtitle = sum(1 for item in items if item.get("has_chinese_audio_or_embedded_subtitle"))
+    missing_chinese = sum(1 for item in items if not item.get("has_chinese_embedded_subtitle"))
+    missing_required_chinese = sum(1 for item in items if "embedded_chinese_subtitle_required_missing" in item.get("blockers", []))
     probe_failed = sum(1 for item in items if "embedded_subtitle_probe_failed" in item.get("blockers", []))
     target_missing = sum(1 for item in items if "embedded_subtitle_probe_target_missing" in item.get("blockers", []))
 
@@ -457,7 +476,7 @@ def audit_embedded_subtitle_targets(
         blockers.append("embedded_subtitle_episode_min_mismatch")
     if expected_episode_max and (not episodes or max(episodes) != expected_episode_max):
         blockers.append("embedded_subtitle_episode_max_mismatch")
-    if missing_chinese:
+    if missing_required_chinese:
         blockers.append("embedded_chinese_subtitle_missing")
     if probe_failed:
         blockers.append("embedded_subtitle_probe_failed")
@@ -478,14 +497,19 @@ def audit_embedded_subtitle_targets(
             "probe_binary": probe_binary,
             "resolved_probe_tool": probe_tool,
             "probe_timeout": probe_timeout,
+            "embedded_subtitle_policy": policy,
             "sidecar_subtitles_satisfy_requirement": False,
+            "chinese_audio_satisfies_requirement_when_policy_auto": policy == "auto",
         },
         "summary": {
             "target_count": len(items),
             "episode_count": len(episodes),
             "episodes": episodes,
             "files_with_chinese_embedded_subtitle_count": files_with_chinese,
+            "files_with_chinese_audio_count": files_with_chinese_audio,
+            "files_with_chinese_audio_or_embedded_subtitle_count": files_with_chinese_audio_or_subtitle,
             "missing_chinese_embedded_subtitle_count": missing_chinese,
+            "missing_required_chinese_subtitle_count": missing_required_chinese,
             "probe_failed_count": probe_failed,
             "probe_target_missing_count": target_missing,
         },
@@ -513,8 +537,11 @@ def render_strm_embedded_subtitle_audit(report: Dict[str, object], output_format
         f"- OK: `{bool(report.get('ok'))}`",
         f"- STRM files: `{summary.get('strm_file_count', 0)}`",
         f"- Episodes: `{summary.get('episode_count', 0)}`",
+        f"- Policy: `{expected.get('embedded_subtitle_policy', '')}`",
         f"- Files with embedded Chinese subtitles: `{summary.get('files_with_chinese_embedded_subtitle_count', 0)}`",
+        f"- Files with Chinese audio: `{summary.get('files_with_chinese_audio_count', 0)}`",
         f"- Missing embedded Chinese subtitles: `{summary.get('missing_chinese_embedded_subtitle_count', 0)}`",
+        f"- Missing required Chinese subtitles: `{summary.get('missing_required_chinese_subtitle_count', 0)}`",
         f"- Probe failures: `{summary.get('probe_failed_count', 0)}`",
         f"- Probe tool: `{expected.get('resolved_probe_tool', '')}`",
         f"- Sidecar subtitles satisfy requirement: `{bool(expected.get('sidecar_subtitles_satisfy_requirement'))}`",
@@ -1486,6 +1513,7 @@ def _embedded_subtitle_root_row(
     probe_tool: str,
     probe_timeout: int,
     probe_runner: Optional[ProbeRunner],
+    embedded_subtitle_policy: str = "required",
 ) -> Dict[str, object]:
     root = Path(path)
     if not root.exists():
@@ -1508,6 +1536,7 @@ def _embedded_subtitle_root_row(
             probe_tool=probe_tool,
             probe_timeout=probe_timeout,
             probe_runner=probe_runner,
+            embedded_subtitle_policy=embedded_subtitle_policy,
         )
         for item in files
     ]
@@ -1519,7 +1548,10 @@ def _embedded_subtitle_root_row(
         "episode_count": len(episodes),
         "episodes": episodes,
         "files_with_chinese_embedded_subtitle_count": sum(1 for item in items if item.get("has_chinese_embedded_subtitle")),
-        "missing_chinese_embedded_subtitle_count": sum(1 for item in items if "embedded_chinese_subtitle_missing" in item.get("blockers", [])),
+        "files_with_chinese_audio_count": sum(1 for item in items if item.get("has_chinese_audio")),
+        "files_with_chinese_audio_or_embedded_subtitle_count": sum(1 for item in items if item.get("has_chinese_audio_or_embedded_subtitle")),
+        "missing_chinese_embedded_subtitle_count": sum(1 for item in items if not item.get("has_chinese_embedded_subtitle")),
+        "missing_required_chinese_subtitle_count": sum(1 for item in items if "embedded_chinese_subtitle_required_missing" in item.get("blockers", [])),
         "probe_failed_count": sum(1 for item in items if "embedded_subtitle_probe_failed" in item.get("blockers", [])),
         "items": items[:200],
         "warnings": sorted({warning for item in items for warning in item.get("warnings", []) if warning}),
@@ -1532,6 +1564,7 @@ def _embedded_subtitle_strm_item(
     probe_tool: str,
     probe_timeout: int,
     probe_runner: Optional[ProbeRunner],
+    embedded_subtitle_policy: str = "required",
 ) -> Dict[str, object]:
     blockers: List[str] = []
     warnings: List[str] = []
@@ -1545,6 +1578,8 @@ def _embedded_subtitle_strm_item(
     resolved_target = _strm_target_path(content) if content else ""
     subtitle_streams: List[Dict[str, object]] = []
     chinese_streams: List[Dict[str, object]] = []
+    audio_streams: List[Dict[str, object]] = []
+    chinese_audio_streams: List[Dict[str, object]] = []
     probe_report: Dict[str, object] = {"skipped": True}
     if not content:
         blockers.append("strm_target_empty")
@@ -1568,20 +1603,41 @@ def _embedded_subtitle_strm_item(
             if isinstance(item, dict)
         ]
         chinese_streams = [item for item in subtitle_streams if _embedded_subtitle_stream_is_chinese(item)]
+        audio_streams = [
+            item
+            for item in probe_report.get("audio_streams", [])
+            if isinstance(item, dict)
+        ]
+        chinese_audio_streams = [item for item in audio_streams if _media_stream_is_chinese(item)]
         if probe_report.get("ok") and not chinese_streams:
             blockers.append("embedded_chinese_subtitle_missing")
             if not subtitle_streams:
                 blockers.append("embedded_subtitle_stream_missing")
+            policy = _normalize_embedded_subtitle_policy(embedded_subtitle_policy)
+            if _embedded_subtitle_missing_is_allowed(policy, chinese_audio_streams):
+                blockers = [item for item in blockers if item not in {"embedded_chinese_subtitle_missing", "embedded_subtitle_stream_missing"}]
+                if policy == "auto":
+                    warnings.append("embedded_chinese_subtitle_missing_but_chinese_audio_present")
+                else:
+                    warnings.append("embedded_subtitle_gate_disabled")
+            elif policy != "disabled":
+                blockers.append("embedded_chinese_subtitle_required_missing")
     return {
         "file": str(path),
         "episode": episode_numbers[0] if episode_numbers else None,
         "target_path": resolved_target,
         "ok": not blockers,
         "has_chinese_embedded_subtitle": bool(chinese_streams),
+        "has_chinese_audio": bool(chinese_audio_streams),
+        "has_chinese_audio_or_embedded_subtitle": bool(chinese_streams or chinese_audio_streams),
         "subtitle_stream_count": len(subtitle_streams),
         "chinese_subtitle_stream_count": len(chinese_streams),
+        "audio_stream_count": len(audio_streams),
+        "chinese_audio_stream_count": len(chinese_audio_streams),
         "subtitle_streams": subtitle_streams[:20],
         "chinese_subtitle_streams": chinese_streams[:20],
+        "audio_streams": audio_streams[:20],
+        "chinese_audio_streams": chinese_audio_streams[:20],
         "probe": {
             "tool": probe_report.get("tool", probe_tool),
             "returncode": probe_report.get("returncode"),
@@ -1598,6 +1654,7 @@ def _embedded_subtitle_target_item(
     probe_tool: str,
     probe_timeout: int,
     probe_runner: Optional[ProbeRunner],
+    embedded_subtitle_policy: str = "required",
 ) -> Dict[str, object]:
     blockers: List[str] = []
     warnings: List[str] = []
@@ -1611,6 +1668,8 @@ def _embedded_subtitle_target_item(
     target_path = _strm_target_path(str(row.get("target_path") or "")) or str(row.get("target_path") or "")
     subtitle_streams: List[Dict[str, object]] = []
     chinese_streams: List[Dict[str, object]] = []
+    audio_streams: List[Dict[str, object]] = []
+    chinese_audio_streams: List[Dict[str, object]] = []
     probe_report: Dict[str, object] = {"skipped": True}
     if not probe_target:
         blockers.append("embedded_subtitle_probe_target_missing")
@@ -1634,10 +1693,25 @@ def _embedded_subtitle_target_item(
             if isinstance(item, dict)
         ]
         chinese_streams = [item for item in subtitle_streams if _embedded_subtitle_stream_is_chinese(item)]
+        audio_streams = [
+            item
+            for item in probe_report.get("audio_streams", [])
+            if isinstance(item, dict)
+        ]
+        chinese_audio_streams = [item for item in audio_streams if _media_stream_is_chinese(item)]
         if probe_report.get("ok") and not chinese_streams:
             blockers.append("embedded_chinese_subtitle_missing")
             if not subtitle_streams:
                 blockers.append("embedded_subtitle_stream_missing")
+            policy = _normalize_embedded_subtitle_policy(embedded_subtitle_policy)
+            if _embedded_subtitle_missing_is_allowed(policy, chinese_audio_streams):
+                blockers = [item for item in blockers if item not in {"embedded_chinese_subtitle_missing", "embedded_subtitle_stream_missing"}]
+                if policy == "auto":
+                    warnings.append("embedded_chinese_subtitle_missing_but_chinese_audio_present")
+                else:
+                    warnings.append("embedded_subtitle_gate_disabled")
+            elif policy != "disabled":
+                blockers.append("embedded_chinese_subtitle_required_missing")
     return {
         "name": name,
         "episode": episode_value or None,
@@ -1646,10 +1720,16 @@ def _embedded_subtitle_target_item(
         "ok": not blockers,
         "probe_target_present": bool(probe_target),
         "has_chinese_embedded_subtitle": bool(chinese_streams),
+        "has_chinese_audio": bool(chinese_audio_streams),
+        "has_chinese_audio_or_embedded_subtitle": bool(chinese_streams or chinese_audio_streams),
         "subtitle_stream_count": len(subtitle_streams),
         "chinese_subtitle_stream_count": len(chinese_streams),
+        "audio_stream_count": len(audio_streams),
+        "chinese_audio_stream_count": len(chinese_audio_streams),
         "subtitle_streams": subtitle_streams[:20],
         "chinese_subtitle_streams": chinese_streams[:20],
+        "audio_streams": audio_streams[:20],
+        "chinese_audio_streams": chinese_audio_streams[:20],
         "probe": {
             "tool": probe_report.get("tool", probe_tool),
             "returncode": probe_report.get("returncode"),
@@ -1681,6 +1761,8 @@ def _probe_embedded_subtitle_streams(
         result.setdefault("ok", not result.get("error"))
         if "subtitle_streams" not in result:
             result["subtitle_streams"] = _subtitle_streams_from_probe_payload(result)
+        if "audio_streams" not in result:
+            result["audio_streams"] = _audio_streams_from_probe_payload(result)
         return result
     tool_name = Path(probe_tool).name.lower()
     if "mediainfo" in tool_name:
@@ -1699,9 +1781,9 @@ def _probe_embedded_subtitle_streams(
     try:
         completed = subprocess.run(command, text=True, capture_output=True, timeout=max(1, timeout))
     except subprocess.TimeoutExpired:
-        return {"tool": probe_tool, "ok": False, "returncode": None, "subtitle_streams": [], "error": "timeout"}
+        return {"tool": probe_tool, "ok": False, "returncode": None, "subtitle_streams": [], "audio_streams": [], "error": "timeout"}
     except OSError as exc:
-        return {"tool": probe_tool, "ok": False, "returncode": None, "subtitle_streams": [], "error": f"{exc.__class__.__name__}:{exc}"}
+        return {"tool": probe_tool, "ok": False, "returncode": None, "subtitle_streams": [], "audio_streams": [], "error": f"{exc.__class__.__name__}:{exc}"}
     payload: Dict[str, object] = {}
     if completed.stdout:
         try:
@@ -1712,6 +1794,7 @@ def _probe_embedded_subtitle_streams(
                 "ok": False,
                 "returncode": completed.returncode,
                 "subtitle_streams": [],
+                "audio_streams": [],
                 "error": "probe_json_parse_failed",
             }
     if completed.returncode != 0:
@@ -1721,6 +1804,7 @@ def _probe_embedded_subtitle_streams(
             "ok": False,
             "returncode": completed.returncode,
             "subtitle_streams": _subtitle_streams_from_probe_payload(payload),
+            "audio_streams": _audio_streams_from_probe_payload(payload),
             "error": stderr or f"returncode:{completed.returncode}",
         }
     return {
@@ -1728,6 +1812,7 @@ def _probe_embedded_subtitle_streams(
         "ok": True,
         "returncode": completed.returncode,
         "subtitle_streams": _subtitle_streams_from_probe_payload(payload),
+        "audio_streams": _audio_streams_from_probe_payload(payload),
     }
 
 
@@ -1741,8 +1826,22 @@ def _subtitle_streams_from_probe_payload(payload: Dict[str, object]) -> List[Dic
     return [_subtitle_stream_from_mediainfo_track(item) for item in tracks if _mediainfo_track_is_subtitle(item)]
 
 
+def _audio_streams_from_probe_payload(payload: Dict[str, object]) -> List[Dict[str, object]]:
+    if not isinstance(payload, dict):
+        return []
+    if isinstance(payload.get("streams"), list):
+        return [_audio_stream_from_ffprobe_stream(item) for item in payload.get("streams", []) if _ffprobe_stream_is_audio(item)]
+    media = payload.get("media") if isinstance(payload.get("media"), dict) else {}
+    tracks = media.get("track") if isinstance(media.get("track"), list) else []
+    return [_audio_stream_from_mediainfo_track(item) for item in tracks if _mediainfo_track_is_audio(item)]
+
+
 def _ffprobe_stream_is_subtitle(item: object) -> bool:
     return isinstance(item, dict) and str(item.get("codec_type") or "").lower() == "subtitle"
+
+
+def _ffprobe_stream_is_audio(item: object) -> bool:
+    return isinstance(item, dict) and str(item.get("codec_type") or "").lower() == "audio"
 
 
 def _subtitle_stream_from_ffprobe_stream(item: object) -> Dict[str, object]:
@@ -1760,10 +1859,31 @@ def _subtitle_stream_from_ffprobe_stream(item: object) -> Dict[str, object]:
     return row
 
 
+def _audio_stream_from_ffprobe_stream(item: object) -> Dict[str, object]:
+    stream = item if isinstance(item, dict) else {}
+    tags = stream.get("tags") if isinstance(stream.get("tags"), dict) else {}
+    row = {
+        "index": stream.get("index"),
+        "codec_type": "audio",
+        "codec_name": str(stream.get("codec_name") or ""),
+        "language": str(tags.get("language") or ""),
+        "title": str(tags.get("title") or ""),
+        "handler_name": str(tags.get("handler_name") or ""),
+    }
+    row["chinese_match"] = _media_stream_is_chinese(row)
+    return row
+
+
 def _mediainfo_track_is_subtitle(item: object) -> bool:
     if not isinstance(item, dict):
         return False
     return str(item.get("@type") or item.get("type") or "").lower() in {"text", "subtitle"}
+
+
+def _mediainfo_track_is_audio(item: object) -> bool:
+    if not isinstance(item, dict):
+        return False
+    return str(item.get("@type") or item.get("type") or "").lower() == "audio"
 
 
 def _subtitle_stream_from_mediainfo_track(item: object) -> Dict[str, object]:
@@ -1780,7 +1900,25 @@ def _subtitle_stream_from_mediainfo_track(item: object) -> Dict[str, object]:
     return row
 
 
+def _audio_stream_from_mediainfo_track(item: object) -> Dict[str, object]:
+    track = item if isinstance(item, dict) else {}
+    row = {
+        "index": track.get("StreamOrder") or track.get("ID"),
+        "codec_type": "audio",
+        "codec_name": str(track.get("Format") or track.get("CodecID") or ""),
+        "language": str(track.get("Language") or track.get("Language/String") or ""),
+        "title": str(track.get("Title") or track.get("StreamKind/String") or ""),
+        "handler_name": str(track.get("HandlerName") or ""),
+    }
+    row["chinese_match"] = _media_stream_is_chinese(row)
+    return row
+
+
 def _embedded_subtitle_stream_is_chinese(stream: Dict[str, object]) -> bool:
+    return _media_stream_is_chinese(stream)
+
+
+def _media_stream_is_chinese(stream: Dict[str, object]) -> bool:
     language = _normalize_subtitle_language(str(stream.get("language") or ""))
     if language in CHINESE_SUBTITLE_LANGUAGE_CODES or language.startswith("zh-"):
         return True
@@ -1793,6 +1931,26 @@ def _embedded_subtitle_stream_is_chinese(stream: Dict[str, object]) -> bool:
     if any(marker.lower() in haystack for marker in CHINESE_SUBTITLE_TEXT_MARKERS):
         return True
     return bool(re.search(r"[\u4e00-\u9fff]", " ".join(values)))
+
+
+def _normalize_embedded_subtitle_policy(value: str) -> str:
+    normalized = str(value or "required").strip().lower().replace("_", "-")
+    aliases = {
+        "require": "required",
+        "strict": "required",
+        "skip": "disabled",
+        "off": "disabled",
+        "none": "disabled",
+    }
+    normalized = aliases.get(normalized, normalized)
+    return normalized if normalized in EMBEDDED_SUBTITLE_POLICIES else "required"
+
+
+def _embedded_subtitle_missing_is_allowed(policy: str, chinese_audio_streams: Sequence[Dict[str, object]]) -> bool:
+    normalized = _normalize_embedded_subtitle_policy(policy)
+    if normalized == "disabled":
+        return True
+    return normalized == "auto" and bool(chinese_audio_streams)
 
 
 def _normalize_subtitle_language(value: str) -> str:

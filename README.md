@@ -252,16 +252,16 @@ PYTHONPATH=src python3 -m series_cloud_archiver batch-pipeline \
 - `--execute-preview`：实际解析分享并 browse，只读，不转存。
 - `--run-transfer-stage --preflight-staging`：只读检查每个接收计划的预期 staging 目录，不接收分享、不整理云盘，适合每批执行前确认 `/未整理/...` 没有残留冲突。
 - `--run-transfer-stage --approve-receive`：允许把预览完整的分享接收到 `/未整理`。
-- `--run-transfer-stage --approve-transfer`：只有 staging 实体视频的内封中文字幕审计通过后，才允许交给 MV3 整理到 `/已整理` 并生成 STRM。
+- `--run-transfer-stage --approve-transfer`：只有 staging 实体视频通过媒体流字幕策略后，才允许交给 MV3 整理到 `/已整理` 并生成 STRM。批量流程默认 `--embedded-subtitle-policy auto`：外语音轨必须有视频内封中文字幕；中文、国语、粤语音轨可不封字幕，但报告会记录缺内封字幕诊断。需要每集都强制内封中文字幕时显式传 `--embedded-subtitle-policy required`。
 - `batch-transfer-run` 在真正接收前会只读检查 `receive-plan` 里的 `expected_staging_path`，例如 `/未整理/Season 1`。如果该 staging 路径已经存在、含视频、含文件或含子目录，runner 会停在 `failed_staging_preflight`，不会调用分享接收，避免和之前半完成的 MV3 转存残留混在一起。
-- 分享搜索/预览阶段只用标题、集数、体积和文件名做初筛，不能证明视频内封中文字幕。`batch-transfer-run` 在接收到 `/未整理` 并 browse 到实际文件后，会用 `ffprobe`/`mediainfo` 检查每集视频流；如果只有外挂字幕或无法证明内封中文，状态会停在 `manual_review_missing_embedded_chinese_subtitles`，不会整理、不会生成 STRM、不会刮削、不会刷新 Emby、不会清理本地。已接收的 staging 资源也不会自动删除，必须另走显式安全审批。
+- 分享搜索/预览阶段只用标题、集数、体积和文件名做初筛，不能证明视频内部媒体流满足字幕策略。`batch-transfer-run` 在接收到 `/未整理` 并 browse 到实际文件后，会用 `ffprobe`/`mediainfo` 检查每集视频流；如果外语音轨只有外挂字幕、没有内封中文字幕，或无法证明按策略可通过，状态会停在 `manual_review_missing_embedded_chinese_subtitles`，不会整理、不会生成 STRM、不会刮削、不会刷新 Emby、不会清理本地。国产/中文音轨资源不会仅因没有内封中文字幕而阻断。已接收的 staging 资源也不会自动删除，必须另走显式安全审批。
 - 转存整理后，runner 会只读检查 `--host-strm-root` 下的预期 `series/...` STRM 输出，并阻断误落到 `未识别/...` 的条目；这类条目不能进入刮削、Emby 或本地清理。
 - `--run-finalize-stage --execute-scrape`：只对 STRM 路径请求 MoviePilot 刮削。
 - `--approve-cloud-duplicate-delete`：只在 STRM 保护目标完整时删云盘重复视频。
 - `--approve-emby-stale-delete`：只在 STRM 替代完整时删 Emby 旧本地条目。
 - `--approve-delete`：最后才允许 qB/hlink/source 清理。
 
-如果某个剧季虽然门禁看起来满足，但因为人工原因必须保留本地，例如“当前云盘版本没有中文字幕”，请写一个本地排除清单并在批量命令里带上 `--manual-exclusion-file`。格式参考 [manual-exclusions.example.json](examples/manual-exclusions.example.json)；真实清单文件名建议用 `manual-exclusions.local.json` 或放在 `outputs/` 下，默认会被 Git 忽略。命中排除项后，`batch-plan` 会把该剧季标成 `manual_exclusion`，`batch-finalize-plan/run` 不会生成或执行清理动作：
+如果某个剧季虽然门禁看起来满足，但因为人工原因必须保留本地，例如“外语剧当前云盘版本没有视频内封中文字幕”或“字幕/音轨版本不符合个人要求”，请写一个本地排除清单并在批量命令里带上 `--manual-exclusion-file`。格式参考 [manual-exclusions.example.json](examples/manual-exclusions.example.json)；真实清单文件名建议用 `manual-exclusions.local.json` 或放在 `outputs/` 下，默认会被 Git 忽略。命中排除项后，`batch-plan` 会把该剧季标成 `manual_exclusion`，`batch-finalize-plan/run` 不会生成或执行清理动作：
 
 ```bash
 PYTHONPATH=src python3 -m series_cloud_archiver batch-pipeline \
@@ -542,13 +542,13 @@ PYTHONPATH=src python3 -m series_cloud_archiver batch-review-report \
   --output /example/app/series-cloud-archiver/outputs/current-20260629/batch-review-YYYYMMDD.csv
 ```
 
-`--post-cleanup-report` 可以接 `cloud-hlink-cleanup-execute`、`cloud-hlink-orphan-cleanup-execute`、`qb-orphan-torrent-cleanup-preview`、`no-hash-local-absent-verify`、`mp-cleanup-verify`、`strm-verify`、`strm-embedded-subtitle-audit`、`strm-nfo-language-audit`、`emby-media-updated` 等 JSON 报告；只有 qB、hlink/source、STRM、视频内封中文字幕、中文 NFO、Emby 这些门禁证据合并后全部为绿，复核表才会标成 `done_cleanup_verified`。
+`--post-cleanup-report` 可以接 `cloud-hlink-cleanup-execute`、`cloud-hlink-orphan-cleanup-execute`、`qb-orphan-torrent-cleanup-preview`、`no-hash-local-absent-verify`、`mp-cleanup-verify`、`strm-verify`、`strm-embedded-subtitle-audit`、`strm-nfo-language-audit`、`emby-media-updated` 等 JSON 报告；只有 qB、hlink/source、STRM、媒体流字幕策略、中文 NFO、Emby 这些门禁证据合并后全部为绿，复核表才会标成 `done_cleanup_verified`。
 
 常见 `decision` 含义：
 
 - `ready_for_share_preview`：可以进入只读分享预览，但还不能转存。
 - `ready_for_receive_plan`：分享预览已证明完整，可以生成接收计划并等待显式审批。
-- `manual_review_missing_embedded_chinese_subtitles`：分享已接收到 `/未整理`，但 staging 实体视频没有通过内封中文字幕审计；不要整理生成 STRM，不要清理本地，人工换源或显式处理 staging。
+- `manual_review_missing_embedded_chinese_subtitles`：分享已接收到 `/未整理`，但 staging 实体视频没有通过媒体流字幕策略；不要整理生成 STRM，不要清理本地，人工换源或显式处理 staging。
 - `manual_review_transfer_failed`：分享预览通过，但接收、整理或 STRM 生成阶段失败；常见原因是 115 分享过期或 MV3 整理未完成。不要清理本地，先换分享源或重新搜索。
 - `ready_for_finalize_gates`：云端 STRM 已完整，可以跑 STRM/NFO/Emby/qB/MP 清理前门禁。
 - `blocked_after_finalize_gates`：STRM/NFO/Emby 等前置门禁可能已过，但清理前验证失败，必须处理阻断原因后重跑。
@@ -597,7 +597,7 @@ PYTHONPATH=src python3 -m series_cloud_archiver batch-share-preview \
   --output /example/app/series-cloud-archiver/outputs/current-20260629/batch-share-preview-executed-YYYYMMDD.json
 ```
 
-`batch-share-preview --execute-preview` 仍然只调用 MV3 的搜索、分享解析和 browse 预览接口，不会调用 `/api/v1/share-transfer/receive`，不会转存到 115，不会整理、生成 STRM、刮削、刷新 Emby，也不会操作 qB、hlink、source 或本地文件。预览报告证明集数完整只表示可以进入“接收到 `/未整理`”阶段；它不能证明视频内封中文字幕存在。后续必须先审计 staging 实体视频流，审计通过后才允许 MV3 整理到 `/已整理`、生成 STRM、再进入 STRM 侧刮削/验证。
+`batch-share-preview --execute-preview` 仍然只调用 MV3 的搜索、分享解析和 browse 预览接口，不会调用 `/api/v1/share-transfer/receive`，不会转存到 115，不会整理、生成 STRM、刮削、刷新 Emby，也不会操作 qB、hlink、source 或本地文件。预览报告证明集数完整只表示可以进入“接收到 `/未整理`”阶段；它不能证明视频内部字幕/音轨流满足当前策略。后续必须先审计 staging 实体视频流，审计通过后才允许 MV3 整理到 `/已整理`、生成 STRM、再进入 STRM 侧刮削/验证。
 
 ## 批量 MV3 接收与整理 runner
 
@@ -636,14 +636,15 @@ PYTHONPATH=src python3 -m series_cloud_archiver batch-transfer-run \
   --target-path /未整理 \
   --organize-target-dir /已整理 \
   --strm-dir /strm \
+  --embedded-subtitle-policy auto \
   --embedded-subtitle-probe-bin /path/to/ffprobe \
   --format json \
   --output /example/app/series-cloud-archiver/outputs/current-20260629/batch-transfer-run-approved-YYYYMMDD.json
 ```
 
-`batch-transfer-run` 只处理 `batch-share-receive-plan` 中 `approval_required` 的条目。`--approve-receive` 只允许把已验证完整的分享接收到 `/未整理`；接收后 runner 会对 `/未整理` staging 中的实际视频文件执行 `mv3-cloud-embedded-subtitle-audit`，用 `ffprobe` 或 `mediainfo` 检查视频内部 subtitle streams。只有每集都有中文/简中/繁中/`chi`/`zho`/`chs`/`cht` 等内封字幕流时，`--approve-transfer` 才会继续把已收到的云盘目录交给 MV3 整理到 `/已整理` 并生成 STRM。
+`batch-transfer-run` 只处理 `batch-share-receive-plan` 中 `approval_required` 的条目。`--approve-receive` 只允许把已验证完整的分享接收到 `/未整理`；接收后 runner 会对 `/未整理` staging 中的实际视频文件执行 `mv3-cloud-embedded-subtitle-audit`，用 `ffprobe` 或 `mediainfo` 检查视频内部 subtitle/audio streams。默认 `auto` 策略下，外语音轨每集必须有中文/简中/繁中/`chi`/`zho`/`chs`/`cht` 等内封字幕流；中文、国语、粤语音轨可通过但会记录 `embedded_chinese_subtitle_missing_but_chinese_audio_present`。显式使用 `--embedded-subtitle-policy required` 时，才要求每集无论音轨语言都必须有视频内封中文字幕。
 
-如果 staging 审计发现只有 `.ass/.srt/.ssa/.sub/.idx/.sup/.vtt` 这类外挂字幕，或视频流里没有中文内封字幕，runner 会停在 `manual_review_missing_embedded_chinese_subtitles`：不调用 MV3 organize、不生成 STRM、不刮削、不刷新 Emby、不清理本地。已接收的 `/未整理` staging 资源是否删除必须另走显式审批，runner 不会自动删。
+如果 staging 审计发现外语音轨只有 `.ass/.srt/.ssa/.sub/.idx/.sup/.vtt` 这类外挂字幕，或按当前策略无法证明视频流满足要求，runner 会停在 `manual_review_missing_embedded_chinese_subtitles`：不调用 MV3 organize、不生成 STRM、不刮削、不刷新 Emby、不清理本地。已接收的 `/未整理` staging 资源是否删除必须另走显式审批，runner 不会自动删。
 
 MV3 整理请求返回后，runner 还会再做只读后置核验：确认 `/已整理/series/.../Season N` 里只有期望集数、没有重复集、没有 NFO/JPG/海报等刮削旁挂，并确认 `/未整理` staging 源不再残留视频。如果 MV3 自动把目录命名成 `剧名 (年份) {tmdbid=...}`，runner 会优先按 TMDB ID 在 `/已整理/series` 下解析真实目录。任一后置门禁失败都会停在 `failed_post_organize_verify`，不能进入后续刮削或清理。
 
@@ -1289,7 +1290,7 @@ PYTHONPATH=src python3 -m series_cloud_archiver mv3-organize-scan-source \
 
 `mv3-organize-scan-source` 只调用 `/api/v1/organize/scan-source`。MV3 的接口说明把它描述为“扫描 + 过滤，返回候选媒体文件清单（不做识别、不写盘）”，所以它不会调用 `/api/v1/organize/transfer`、不会移动文件、不会生成 STRM，也不会操作 qB。
 
-确认 `mv3-cloud-browse` 里的集数完整后，如果这批资源是否可替代本地取决于中文字幕，必须先对 `/未整理` staging 实体视频做内封字幕审计。这个命令会用 MV3 browse 里的原始 pickcode 在内存里构造临时 probe 目标给 `ffprobe`/`mediainfo`，但报告不会写出 pickcode 或 redirect URL；外挂字幕旁挂不会被算作通过：
+确认 `mv3-cloud-browse` 里的集数完整后，如果这批资源是否可替代本地取决于中文字幕或中文音轨，必须先对 `/未整理` staging 实体视频做媒体流审计。这个命令会用 MV3 browse 里的原始 pickcode 在内存里构造临时 probe 目标给 `ffprobe`/`mediainfo`，但报告不会写出 pickcode 或 redirect URL；外挂字幕旁挂不会被算作通过：
 
 ```bash
 PYTHONPATH=src python3 -m series_cloud_archiver mv3-cloud-embedded-subtitle-audit \
@@ -1299,11 +1300,12 @@ PYTHONPATH=src python3 -m series_cloud_archiver mv3-cloud-embedded-subtitle-audi
   --expected-episode-min 1 \
   --expected-episode-max 80 \
   --probe-bin /path/to/ffprobe \
+  --embedded-subtitle-policy auto \
   --format json \
   --output reports/mv3-staging-embedded-subtitle-chuhan.json
 ```
 
-只有 staging 审计确认每集都有中文/简中/繁中/`chi`/`zho`/`chs`/`cht` 等视频内封字幕流后，才允许调用 MV3 整理转存。这里的 `--target-dir` 必须传 MV3 云盘整理根目录，例如 `/已整理`，不要传 `/已整理/series`，也不能传 `/strm` 这类 STRM 侧路径；`--strm-dir` 必须传 STRM 根目录，例如 `/strm`，不要传 `/strm/series`，也不能传 `/已整理`、`/未整理` 或裸 `/series`。MV3 在 `enable_primary_category=true` 时会自己补 `series`，否则可能生成重复的 `series/series` 路径。项目会在调用 MV3 写接口前检查这两个目录的角色，填反或混用会直接阻断。
+只有 staging 审计确认当前策略通过后，才允许调用 MV3 整理转存。默认 `auto` 策略允许中文、国语、粤语音轨在没有内封中文字幕时继续；外语音轨仍必须每集都有中文/简中/繁中/`chi`/`zho`/`chs`/`cht` 等视频内封字幕流。这里的 `--target-dir` 必须传 MV3 云盘整理根目录，例如 `/已整理`，不要传 `/已整理/series`，也不能传 `/strm` 这类 STRM 侧路径；`--strm-dir` 必须传 STRM 根目录，例如 `/strm`，不要传 `/strm/series`，也不能传 `/已整理`、`/未整理` 或裸 `/series`。MV3 在 `enable_primary_category=true` 时会自己补 `series`，否则可能生成重复的 `series/series` 路径。项目会在调用 MV3 写接口前检查这两个目录的角色，填反或混用会直接阻断。
 
 ```bash
 PYTHONPATH=src python3 -m series_cloud_archiver mv3-organize-transfer-from-browse \
@@ -1328,7 +1330,7 @@ PYTHONPATH=src python3 -m series_cloud_archiver mv3-organize-transfer-from-brows
 
 整理转存成功后，下一步必须先验证两边：云盘媒体目录只应该有视频和可播放用字幕旁挂，不能有 `.nfo/.jpg/.jpeg/.png/.webp`；STRM 目录才是后续刮削和 Emby 入库对象。也就是说，删除本地 hlink 或 qB 种子前，至少要同时拿到 `mv3-cloud-browse`、`mv3-cloud-media-sidecar-verify`、`strm-verify` 和局部 Emby 验证报告。
 
-如果本地资源是否保留取决于中文字幕，自动迁移门禁必须以视频文件内封中文字幕流为准，不以 `.ass/.srt/.ssa/.sub/.idx/.sup/.vtt` 等外挂字幕旁挂为满足条件。外挂字幕旁挂只能作为辅助线索；资源只有外挂字幕、视频内部没有中文/简中/繁中/`chi`/`zho`/`chs`/`cht` 等字幕流时，必须停在 `/未整理` staging 或人工复核，不得整理生成 STRM，也不得清理本地。
+如果本地资源是否保留取决于中文字幕，自动迁移门禁必须以视频文件内部媒体流为准，不以 `.ass/.srt/.ssa/.sub/.idx/.sup/.vtt` 等外挂字幕旁挂为满足条件。外挂字幕旁挂只能作为辅助线索；外语音轨资源只有外挂字幕、视频内部没有中文/简中/繁中/`chi`/`zho`/`chs`/`cht` 等字幕流时，必须停在 `/未整理` staging 或人工复核，不得整理生成 STRM，也不得清理本地。国产剧、中文音轨、国语或粤语音轨可按默认 `auto` 策略通过，但报告仍会保留“缺内封字幕但有中文音轨”的诊断。
 
 已经生成 STRM 的历史资源，还要对 STRM 侧目标做只读内封字幕兜底审计。这个命令读取 STRM 指向的视频目标，用 `ffprobe` 或 `mediainfo` 检查媒体流；它不会写云盘、STRM、MP、Emby、qB 或本地文件：
 
@@ -1336,6 +1338,7 @@ PYTHONPATH=src python3 -m series_cloud_archiver mv3-organize-transfer-from-brows
 PYTHONPATH=src python3 -m series_cloud_archiver strm-embedded-subtitle-audit \
   --strm-root /example-service/mv3/strm/series/9号秘事\ \(2014\)\ \{tmdbid=61746\}/Season\ 8 \
   --expected-episode-count 6 \
+  --embedded-subtitle-policy auto \
   --format json \
   --output reports/embedded-subtitle-audit.json
 ```
@@ -1377,7 +1380,7 @@ PYTHONPATH=src python3 -m series_cloud_archiver batch-finalize-run \
   --output reports/batch-finalize-run-sample.json
 ```
 
-`batch-finalize-run` 会逐部剧季执行 `strm-verify -> mv3-cloud-duplicate-video-cleanup dry-run -> strm-embedded-subtitle-audit -> mp-scrape-strm -> strm-nfo-language-audit -> emby-media-updated -> cloud-hlink-cleanup-preview`。这里的 `strm-embedded-subtitle-audit` 是历史资源和后续漂移的兜底复核；新的分享迁移必须已经在 `/未整理` staging 阶段通过 `mv3-cloud-embedded-subtitle-audit`，不能等到 finalize 才发现缺内封中文字幕。任何一步失败都会停止当前项并写报告；默认不会删除云盘重复视频、Emby 旧条目、qB、种子文件或 hlink。MoviePilot 和 Emby 如果挂载路径不同，finalize plan 用 `--mp-strm-root` 给 MoviePilot，用 `--service-strm-root` 给 Emby。运行环境没有 `ffprobe`/`mediainfo` 时，内封字幕审计会以 `media_probe_tool_missing` 阻断后续动作。
+`batch-finalize-run` 会逐部剧季执行 `strm-verify -> mv3-cloud-duplicate-video-cleanup dry-run -> strm-embedded-subtitle-audit -> mp-scrape-strm -> strm-nfo-language-audit -> emby-media-updated -> cloud-hlink-cleanup-preview`。这里的 `strm-embedded-subtitle-audit` 是历史资源和后续漂移的兜底复核，批量默认同样使用 `auto` 策略：中文音轨可豁免内封字幕，外语音轨不能豁免；新的分享迁移必须已经在 `/未整理` staging 阶段通过 `mv3-cloud-embedded-subtitle-audit`，不能等到 finalize 才发现按策略缺少必需的内封中文字幕。任何一步失败都会停止当前项并写报告；默认不会删除云盘重复视频、Emby 旧条目、qB、种子文件或 hlink。MoviePilot 和 Emby 如果挂载路径不同，finalize plan 用 `--mp-strm-root` 给 MoviePilot，用 `--service-strm-root` 给 Emby。运行环境没有 `ffprobe`/`mediainfo` 时，内封字幕审计会以 `media_probe_tool_missing` 阻断后续动作。
 
 三个删除动作分开审批：
 

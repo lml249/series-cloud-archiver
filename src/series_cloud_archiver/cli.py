@@ -689,6 +689,7 @@ def build_parser() -> argparse.ArgumentParser:
     strm_embedded_subtitle_parser.add_argument("--expected-episode-count", type=int, default=0, help="Expected distinct STRM episode count")
     strm_embedded_subtitle_parser.add_argument("--probe-bin", default="", help="ffprobe or mediainfo binary; defaults to PATH auto-detection")
     strm_embedded_subtitle_parser.add_argument("--probe-timeout", type=int, default=45, help="Per-file media probe timeout in seconds")
+    strm_embedded_subtitle_parser.add_argument("--embedded-subtitle-policy", choices=["auto", "required", "disabled"], default="required", help="required demands embedded Chinese subtitles; auto accepts Chinese audio for Chinese-language media; disabled only records diagnostics")
     strm_embedded_subtitle_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     strm_embedded_subtitle_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
 
@@ -705,6 +706,7 @@ def build_parser() -> argparse.ArgumentParser:
     mv3_embedded_subtitle_parser.add_argument("--timeout", type=int, default=60, help="MV3 request timeout")
     mv3_embedded_subtitle_parser.add_argument("--probe-bin", default="", help="ffprobe or mediainfo binary; defaults to PATH auto-detection")
     mv3_embedded_subtitle_parser.add_argument("--probe-timeout", type=int, default=45, help="Per-file media probe timeout in seconds")
+    mv3_embedded_subtitle_parser.add_argument("--embedded-subtitle-policy", choices=["auto", "required", "disabled"], default="required", help="required demands embedded Chinese subtitles; auto accepts Chinese audio for Chinese-language media; disabled only records diagnostics")
     mv3_embedded_subtitle_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     mv3_embedded_subtitle_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
 
@@ -1139,6 +1141,7 @@ def build_parser() -> argparse.ArgumentParser:
     batch_transfer_run_parser.add_argument("--transfer-timeout", type=int, default=180, help="MV3 organize transfer timeout in seconds")
     batch_transfer_run_parser.add_argument("--embedded-subtitle-probe-bin", default="", help="ffprobe or mediainfo binary for required staging embedded Chinese subtitle-stream gate")
     batch_transfer_run_parser.add_argument("--embedded-subtitle-probe-timeout", type=int, default=45, help="Per-file staging embedded subtitle probe timeout in seconds")
+    batch_transfer_run_parser.add_argument("--embedded-subtitle-policy", choices=["auto", "required", "disabled"], default="auto", help="auto requires embedded Chinese subtitles only when the staged media lacks Chinese audio; required always requires embedded subtitles; disabled skips the gate")
     batch_transfer_run_parser.add_argument("--preflight-staging", action="store_true", help="Readonly-browse expected staging paths without receiving shares")
     batch_transfer_run_parser.add_argument("--approve-receive", action="store_true", help="Required: actually receive approved share items to staging")
     batch_transfer_run_parser.add_argument("--approve-transfer", action="store_true", help="Required: actually ask MV3 to organize received items and generate STRM")
@@ -1154,6 +1157,7 @@ def build_parser() -> argparse.ArgumentParser:
     batch_finalize_parser.add_argument("--service-strm-root", default="", help="Emby visible STRM root, defaults to batch-plan emby_strm_root setting")
     batch_finalize_parser.add_argument("--required-target-prefix", default="", help="Required STRM target prefix; defaults per item to cloud media path")
     batch_finalize_parser.add_argument("--forbidden-target-prefix", action="append", default=[], help="STRM targets must not start with this prefix; can be repeated")
+    batch_finalize_parser.add_argument("--embedded-subtitle-policy", choices=["auto", "required", "disabled"], default="auto", help="Policy used in generated strm-embedded-subtitle-audit commands")
     batch_finalize_parser.add_argument("--manual-exclusion-file", action="append", default=[], help="Local JSON list of title/TMDB/season rows to skip; can be repeated")
     batch_finalize_parser.add_argument("--review-report", action="append", default=[], help="Optional batch-review-report JSON used to skip stale finalize rows")
     batch_finalize_parser.add_argument("--offset", type=int, default=0, help="Skip this many ready finalize rows before planning")
@@ -1216,6 +1220,7 @@ def build_parser() -> argparse.ArgumentParser:
     batch_finalize_run_parser.add_argument("--nfo-sample-limit", type=int, default=50, help="NFO sample limit per STRM root")
     batch_finalize_run_parser.add_argument("--embedded-subtitle-probe-bin", default="", help="ffprobe or mediainfo binary for required embedded Chinese subtitle-stream gate")
     batch_finalize_run_parser.add_argument("--embedded-subtitle-probe-timeout", type=int, default=45, help="Per-file embedded subtitle probe timeout in seconds")
+    batch_finalize_run_parser.add_argument("--embedded-subtitle-policy", choices=["auto", "required", "disabled"], default="auto", help="auto requires embedded Chinese subtitles only when STRM targets lack Chinese audio; required always requires embedded subtitles; disabled skips the gate")
     batch_finalize_run_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     batch_finalize_run_parser.add_argument("--output", default=None, help="Write aggregate report to file instead of stdout")
 
@@ -1299,6 +1304,7 @@ def build_parser() -> argparse.ArgumentParser:
     batch_pipeline_parser.add_argument("--nfo-sample-limit", type=int, default=50)
     batch_pipeline_parser.add_argument("--embedded-subtitle-probe-bin", default="")
     batch_pipeline_parser.add_argument("--embedded-subtitle-probe-timeout", type=int, default=45)
+    batch_pipeline_parser.add_argument("--embedded-subtitle-policy", choices=["auto", "required", "disabled"], default="auto")
     batch_pipeline_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     batch_pipeline_parser.add_argument("--output", default=None, help="Write aggregate state report to file instead of stdout")
 
@@ -3016,6 +3022,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             expected_episode_count=args.expected_episode_count,
             probe_binary=args.probe_bin,
             probe_timeout=args.probe_timeout,
+            embedded_subtitle_policy=args.embedded_subtitle_policy,
         )
         rendered = render_strm_embedded_subtitle_audit(report, args.format)
         if args.output:
@@ -3042,6 +3049,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             timeout=args.timeout,
             probe_binary=args.probe_bin,
             probe_timeout=args.probe_timeout,
+            embedded_subtitle_policy=args.embedded_subtitle_policy,
         )
         rendered = render_mv3_cloud_embedded_subtitle_audit(report, args.format)
         if args.output:
@@ -3839,6 +3847,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             transfer_timeout=args.transfer_timeout,
             embedded_subtitle_probe_binary=args.embedded_subtitle_probe_bin,
             embedded_subtitle_probe_timeout=args.embedded_subtitle_probe_timeout,
+            embedded_subtitle_policy=args.embedded_subtitle_policy,
         )
         rendered = render_batch_transfer_run(report, args.format)
         if args.output:
@@ -3868,6 +3877,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             ],
             offset=args.offset,
             limit=args.limit,
+            embedded_subtitle_policy=args.embedded_subtitle_policy,
         )
         rendered = render_batch_finalize_plan(report, args.format)
         if args.output:
@@ -3925,6 +3935,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             nfo_sample_limit=args.nfo_sample_limit,
             embedded_subtitle_probe_binary=args.embedded_subtitle_probe_bin,
             embedded_subtitle_probe_timeout=args.embedded_subtitle_probe_timeout,
+            embedded_subtitle_policy=args.embedded_subtitle_policy,
         )
         rendered = render_batch_finalize_run(report, args.format)
         if args.output:
@@ -4048,6 +4059,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             nfo_sample_limit=args.nfo_sample_limit,
             embedded_subtitle_probe_binary=args.embedded_subtitle_probe_bin,
             embedded_subtitle_probe_timeout=args.embedded_subtitle_probe_timeout,
+            embedded_subtitle_policy=args.embedded_subtitle_policy,
         )
         rendered = render_batch_pipeline_report(report, args.format)
         if args.output:

@@ -441,6 +441,7 @@ def build_batch_finalize_plan(
     review_reports: Optional[Sequence[Dict[str, object]]] = None,
     offset: int = 0,
     limit: int = 0,
+    embedded_subtitle_policy: str = "auto",
 ) -> Dict[str, object]:
     """Build a dry-run state-machine plan for STRM scrape, Emby verify, and cleanup gates."""
 
@@ -448,6 +449,9 @@ def build_batch_finalize_plan(
     effective_cloud_root = cloud_root or str(settings.get("cloud_root") or DEFAULT_CLOUD_ROOT)
     effective_host_strm_root = host_strm_root or str(settings.get("host_strm_root") or "")
     effective_service_strm_root = service_strm_root or str(settings.get("emby_strm_root") or "")
+    effective_embedded_subtitle_policy = _normalize_embedded_subtitle_policy(
+        embedded_subtitle_policy or str(settings.get("embedded_subtitle_policy") or "auto")
+    )
     forbidden = [str(item) for item in (forbidden_target_prefixes or settings.get("forbidden_target_prefixes") or []) if str(item)]
     exclusions = normalize_manual_exclusions(manual_exclusions or settings.get("manual_exclusions") or [])
     review_by_key = _review_report_by_identity_reports(review_reports or [])
@@ -468,6 +472,7 @@ def build_batch_finalize_plan(
             service_strm_root=effective_service_strm_root,
             required_target_prefix=required_target_prefix,
             forbidden_target_prefixes=forbidden,
+            embedded_subtitle_policy=effective_embedded_subtitle_policy,
         )
         exclusion = match_manual_exclusion(row, exclusions)
         if exclusion:
@@ -504,6 +509,7 @@ def build_batch_finalize_plan(
             "review_report_count": len(review_reports or []),
             "offset": offset,
             "limit": limit,
+            "embedded_subtitle_policy": effective_embedded_subtitle_policy,
         },
         "items": rows,
         "safety": (
@@ -645,6 +651,7 @@ def run_batch_finalize(
     nfo_sample_limit: int = 50,
     embedded_subtitle_probe_binary: str = "",
     embedded_subtitle_probe_timeout: int = 45,
+    embedded_subtitle_policy: str = "auto",
     actions: Optional[BatchFinalizeActions] = None,
 ) -> Dict[str, object]:
     """Execute post-transfer gates from a finalize plan.
@@ -685,6 +692,7 @@ def run_batch_finalize(
                 nfo_sample_limit=nfo_sample_limit,
                 embedded_subtitle_probe_binary=embedded_subtitle_probe_binary,
                 embedded_subtitle_probe_timeout=embedded_subtitle_probe_timeout,
+                embedded_subtitle_policy=embedded_subtitle_policy,
                 actions=actions,
             )
         except Exception as exc:  # pragma: no cover - exact exception classes depend on external services
@@ -730,6 +738,7 @@ def run_batch_finalize(
             "nfo_sample_limit": nfo_sample_limit,
             "embedded_subtitle_probe_binary": embedded_subtitle_probe_binary,
             "embedded_subtitle_probe_timeout": embedded_subtitle_probe_timeout,
+            "embedded_subtitle_policy": _normalize_embedded_subtitle_policy(embedded_subtitle_policy),
         },
         "items": rows,
         "safety": (
@@ -1122,6 +1131,9 @@ def _finalize_item_with_expected_update(
             cloud_required_prefix=str(row.get("required_target_prefix") or row.get("strm_target_prefix") or ""),
             forbidden_target_prefixes=_string_list(row.get("forbidden_target_prefixes")),
             env_file=str(context.get("env_file") or ""),
+            embedded_subtitle_policy=str(
+                context.get("embedded_subtitle_policy") or row.get("embedded_subtitle_policy") or "auto"
+            ),
             report_prefix=str(
                 context.get("report_prefix")
                 or _report_prefix(str(row.get("title") or ""), int(row.get("tmdbid") or 0), int(row.get("season") or 0))
@@ -1262,6 +1274,7 @@ def _run_finalize_item(
     nfo_sample_limit: int,
     embedded_subtitle_probe_binary: str,
     embedded_subtitle_probe_timeout: int,
+    embedded_subtitle_policy: str,
     actions: BatchFinalizeActions,
 ) -> Dict[str, object]:
     title = str(item.get("title") or "")
@@ -1314,6 +1327,7 @@ def _run_finalize_item(
         "stages": [],
         "blockers": [],
         "warnings": [],
+        "embedded_subtitle_policy": _normalize_embedded_subtitle_policy(embedded_subtitle_policy),
     }
 
     if not _append_stage(
@@ -1421,19 +1435,24 @@ def _run_finalize_item(
                 row["status"] = "failed_strm_verify_after_cloud_duplicate_cleanup"
                 return row
 
-    if not _append_stage(
-        row,
-        _stage_report_path(output_dir, report_prefix, "06-embedded-subtitle"),
-        "strm_embedded_subtitle_audit",
-        actions.audit_embedded_subtitles(
-            strm_roots=[strm_root],
-            expected_episode_count=expected_count,
-            probe_binary=embedded_subtitle_probe_binary,
-            probe_timeout=embedded_subtitle_probe_timeout,
-        ),
-    ):
-        row["status"] = "failed_embedded_subtitle"
-        return row
+    policy = _normalize_embedded_subtitle_policy(embedded_subtitle_policy)
+    if policy == "disabled":
+        row["warnings"] = sorted(set(_string_list(row.get("warnings")) + ["embedded_subtitle_gate_disabled"]))
+    else:
+        if not _append_stage(
+            row,
+            _stage_report_path(output_dir, report_prefix, "06-embedded-subtitle"),
+            "strm_embedded_subtitle_audit",
+            actions.audit_embedded_subtitles(
+                strm_roots=[strm_root],
+                expected_episode_count=expected_count,
+                probe_binary=embedded_subtitle_probe_binary,
+                probe_timeout=embedded_subtitle_probe_timeout,
+                embedded_subtitle_policy=policy,
+            ),
+        ):
+            row["status"] = "failed_embedded_subtitle"
+            return row
 
     if execute_scrape:
         if not _config_value(config, "mp_base_url") or not _config_value(config, "mp_token"):
@@ -2513,6 +2532,7 @@ def _finalize_plan_row(
     service_strm_root: str,
     required_target_prefix: str,
     forbidden_target_prefixes: Sequence[str],
+    embedded_subtitle_policy: str = "auto",
 ) -> Dict[str, object]:
     title = str(item.get("title") or "")
     tmdbid = int(item.get("tmdbid") or 0)
@@ -2568,6 +2588,7 @@ def _finalize_plan_row(
         "report_prefix": _report_prefix(title, tmdbid, season),
         "env_file": env_file,
         "title_contains": title.split(" (", 1)[0].strip() or title,
+        "embedded_subtitle_policy": _normalize_embedded_subtitle_policy(embedded_subtitle_policy),
     }
     commands = (
         _finalize_commands(
@@ -2584,6 +2605,7 @@ def _finalize_plan_row(
             cloud_required_prefix=cloud_required_prefix,
             forbidden_target_prefixes=forbidden_target_prefixes,
             env_file=env_file,
+            embedded_subtitle_policy=str(command_context["embedded_subtitle_policy"]),
             report_prefix=str(command_context["report_prefix"]),
         )
         if status == "planned_finalize"
@@ -2609,6 +2631,7 @@ def _finalize_plan_row(
         "strm_target_prefix": actual_required_prefix,
         "required_target_prefix": cloud_required_prefix,
         "forbidden_target_prefixes": list(forbidden_target_prefixes),
+        "embedded_subtitle_policy": str(command_context["embedded_subtitle_policy"]),
         "commands": commands,
         "command_context": command_context,
         "skip_reasons": sorted(set(skip_reasons)),
@@ -2633,6 +2656,7 @@ def _finalize_commands(
     cloud_required_prefix: str,
     forbidden_target_prefixes: Sequence[str],
     env_file: str,
+    embedded_subtitle_policy: str = "auto",
     report_prefix: str,
 ) -> List[Dict[str, object]]:
     env = _env_arg_q(env_file)
@@ -2646,6 +2670,7 @@ def _finalize_commands(
     cloud_title_q = _q(cloud_title_path)
     required_q = _q(cloud_required_prefix)
     forbidden_args = " ".join(f"--forbidden-target-prefix {_q(value)}" for value in forbidden_target_prefixes)
+    embedded_policy = _normalize_embedded_subtitle_policy(embedded_subtitle_policy)
     preview_report = f"{report_prefix}-cleanup-preview.json"
     expected_hash_placeholder = "<full-qb-hash-from-cleanup-preview>"
     return [
@@ -2666,7 +2691,7 @@ def _finalize_commands(
             "command": (
                 f"PYTHONPATH=src python3 -m series_cloud_archiver strm-embedded-subtitle-audit "
                 f"--strm-root {strm_q} --expected-episode-count {expected_count} "
-                f"--format json --output {report_prefix}-embedded-subtitle.json"
+                f"--embedded-subtitle-policy {embedded_policy} --format json --output {report_prefix}-embedded-subtitle.json"
             ),
         },
         {
@@ -3459,20 +3484,22 @@ def _post_cleanup_gate_summaries_from_finalize_item(item: Dict[str, object]) -> 
             }
         )
     if _finalize_stage_ok(stages, {"strm_embedded_subtitle_audit"}):
-        reports.append(
-            {
+        embedded_report = _stage_report(item, "strm_embedded_subtitle_audit")
+        embedded_item = _post_cleanup_item_from_embedded_subtitle_audit(embedded_report) if embedded_report else {}
+        if not embedded_item:
+            embedded_item = {
                 "mode": "post-cleanup-gate-summary",
-                "source_mode": "batch-finalize-run:strm_embedded_subtitle_audit",
-                "title": title,
-                "tmdbid": tmdbid,
-                "season": season,
                 "status": "post_cleanup_gates_partial",
                 "embedded_subtitle_ok": "true",
                 "embedded_subtitles_required": "true",
                 "blockers": [],
-                "reports": "batch-finalize-run:strm_embedded_subtitle_audit",
             }
-        )
+        embedded_item["source_mode"] = "batch-finalize-run:strm_embedded_subtitle_audit"
+        embedded_item["title"] = title
+        embedded_item["tmdbid"] = tmdbid
+        embedded_item["season"] = season
+        embedded_item["reports"] = "batch-finalize-run:strm_embedded_subtitle_audit"
+        reports.append(embedded_item)
     if _finalize_stage_ok(stages, {"emby_media_updated_verify", "emby_media_updated_verify_after_stale_delete"}):
         reports.append(
             {
@@ -3604,6 +3631,7 @@ def _post_cleanup_item_from_embedded_subtitle_audit(report: Dict[str, object]) -
     ok_count = int(summary.get("files_with_chinese_embedded_subtitle_count") or 0)
     missing_count = int(summary.get("missing_chinese_embedded_subtitle_count") or 0)
     probe_failed_count = int(summary.get("probe_failed_count") or 0)
+    subtitles_required = _embedded_subtitles_required_from_report(report)
     return {
         "mode": "post-cleanup-gate-summary",
         "source_mode": "strm-embedded-subtitle-audit",
@@ -3611,8 +3639,8 @@ def _post_cleanup_item_from_embedded_subtitle_audit(report: Dict[str, object]) -
         "tmdbid": identity[0],
         "season": identity[1],
         "status": "post_cleanup_gates_partial",
-        "embedded_subtitle_ok": _bool_string(bool(report.get("ok")) and strm_file_count > 0 and ok_count == strm_file_count and missing_count == 0 and probe_failed_count == 0),
-        "embedded_subtitles_required": "true",
+        "embedded_subtitle_ok": _bool_string(bool(report.get("ok")) and strm_file_count > 0 and (not subtitles_required or (ok_count == strm_file_count and missing_count == 0)) and probe_failed_count == 0),
+        "embedded_subtitles_required": _bool_string(subtitles_required),
         "episode_count": int(summary.get("episode_count") or expected.get("expected_episode_count") or 0),
         "blockers": _string_list(report.get("blockers")),
         "reports": "strm-embedded-subtitle-audit",
@@ -3935,7 +3963,7 @@ def _post_cleanup_gate_values_verified(item: Dict[str, object]) -> bool:
 def _post_cleanup_verified_result(item: Dict[str, object]) -> str:
     episode_count = int(item.get("episode_count") or 0)
     episode_text = f"{episode_count}/{episode_count}" if episode_count else "已"
-    subtitle_text = "；视频内封中文字幕通过" if str(item.get("embedded_subtitles_required") or "").lower() == "true" else ""
+    subtitle_text = "；必需内封中文字幕通过" if str(item.get("embedded_subtitles_required") or "").lower() == "true" else ""
     return f"已完成清理：qB 种子不存在；本地 hlink/source 均不存在；STRM {episode_text} 完整{subtitle_text}；NFO 中文审计通过；Emby 验证通过"
 
 
@@ -3946,7 +3974,7 @@ def _post_cleanup_partial_result(item: Dict[str, object]) -> str:
         ("hlink_exists", "hlink 删除", "false"),
         ("source_exists", "source 删除", "false"),
         ("strm_ok", "STRM 完整性", "true"),
-        ("embedded_subtitle_ok", "视频内封中文字幕", "true") if str(item.get("embedded_subtitles_required") or "").lower() == "true" else ("", "", ""),
+        ("embedded_subtitle_ok", "必需内封中文字幕", "true") if str(item.get("embedded_subtitles_required") or "").lower() == "true" else ("", "", ""),
         ("nfo_ok", "NFO 中文审计", "true"),
         ("emby_ok", "Emby 验证", "true"),
     ):
@@ -4306,7 +4334,7 @@ def _review_next_action(decision: str, reasons: Sequence[str]) -> str:
     if decision == "ready_for_transfer_approval":
         return "复核 receive/browse 报告后，可显式批准 MV3 整理和 STRM 生成"
     if decision == "manual_review_missing_embedded_chinese_subtitles":
-        return "staging 实体视频缺少内封中文字幕或无法验证；不要整理生成 STRM，不要清理本地，人工换源或显式处理 staging"
+        return "staging 实体视频未通过媒体流字幕策略；不要整理生成 STRM，不要清理本地，人工换源或显式处理 staging"
     if decision == "manual_review_transfer_failed":
         return "转存或整理失败；换分享源/重新搜索后再跑，不要清理本地"
     if decision == "blocked_after_transfer_run":
@@ -4548,6 +4576,30 @@ def _string_list(value: object) -> List[str]:
     if not isinstance(value, list):
         return []
     return [str(item) for item in value if str(item)]
+
+
+def _normalize_embedded_subtitle_policy(value: str) -> str:
+    normalized = str(value or "auto").strip().lower().replace("_", "-")
+    aliases = {
+        "require": "required",
+        "strict": "required",
+        "skip": "disabled",
+        "off": "disabled",
+        "none": "disabled",
+    }
+    normalized = aliases.get(normalized, normalized)
+    return normalized if normalized in {"auto", "required", "disabled"} else "auto"
+
+
+def _embedded_subtitles_required_from_report(report: Dict[str, object]) -> bool:
+    expected = report.get("expected") if isinstance(report.get("expected"), dict) else {}
+    summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
+    policy = _normalize_embedded_subtitle_policy(str(expected.get("embedded_subtitle_policy") or "required"))
+    if policy == "disabled":
+        return False
+    if policy == "required":
+        return True
+    return int(summary.get("missing_chinese_embedded_subtitle_count") or 0) == 0
 
 
 def _first_hlink_path(paths: Sequence[str]) -> str:

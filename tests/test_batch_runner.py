@@ -411,6 +411,7 @@ class TransferFakeActions:
         receive_already_completed: bool = False,
         staging_preexists: bool = False,
         embedded_subtitle_ok: bool = True,
+        embedded_subtitle_chinese_audio: bool = False,
     ) -> None:
         self.calls: list[tuple[str, dict]] = []
         self.duplicate_after_organize = duplicate_after_organize
@@ -423,6 +424,7 @@ class TransferFakeActions:
         self.receive_already_completed = receive_already_completed
         self.staging_preexists = staging_preexists
         self.embedded_subtitle_ok = embedded_subtitle_ok
+        self.embedded_subtitle_chinese_audio = embedded_subtitle_chinese_audio
         self.organized = False
         self.received = False
 
@@ -714,24 +716,31 @@ class TransferFakeActions:
 
     def audit_embedded_subtitles(self, *args: object, **kwargs: object) -> dict:
         self.calls.append(("embedded-subtitle", {"args": list(args), "kwargs": kwargs}))
+        policy = str(kwargs.get("embedded_subtitle_policy") or "required")
+        ok = self.embedded_subtitle_ok or (policy == "auto" and self.embedded_subtitle_chinese_audio)
         return {
             "mode": "mv3-cloud-embedded-subtitle-audit",
-            "ok": self.embedded_subtitle_ok,
+            "ok": ok,
             "path": kwargs.get("path", ""),
             "folder_id": kwargs.get("folder_id", ""),
             "expected": {
+                "embedded_subtitle_policy": policy,
                 "sidecar_subtitles_satisfy_requirement": False,
+                "chinese_audio_satisfies_requirement_when_policy_auto": policy == "auto",
             },
             "summary": {
                 "target_count": 36,
                 "cloud_video_file_count": 36,
                 "episode_count": 36,
                 "files_with_chinese_embedded_subtitle_count": 36 if self.embedded_subtitle_ok else 0,
+                "files_with_chinese_audio_count": 36 if self.embedded_subtitle_chinese_audio else 0,
+                "files_with_chinese_audio_or_embedded_subtitle_count": 36 if ok else 0,
                 "missing_chinese_embedded_subtitle_count": 0 if self.embedded_subtitle_ok else 36,
+                "missing_required_chinese_subtitle_count": 0 if ok else 36,
                 "probe_failed_count": 0,
             },
-            "blockers": [] if self.embedded_subtitle_ok else ["embedded_chinese_subtitle_missing"],
-            "warnings": [],
+            "blockers": [] if ok else ["embedded_chinese_subtitle_missing"],
+            "warnings": ["embedded_chinese_subtitle_missing_but_chinese_audio_present"] if ok and not self.embedded_subtitle_ok else [],
         }
 
     def organize_transfer(self, *args: object, **kwargs: object) -> dict:
@@ -1003,6 +1012,75 @@ class BatchRunnerTest(unittest.TestCase):
         self.assertIn("embedded_chinese_subtitle_missing", item["blockers"])
         self.assertIn("staging_embedded_subtitle", item["stage_reports"])
         self.assertIn("staging_kept_unorganized_requires_manual_review", item["warnings"])
+        self.assertNotIn("organize", [call[0] for call in actions.calls])
+
+    def test_batch_transfer_run_auto_policy_allows_chinese_audio_without_embedded_subtitles(self) -> None:
+        actions = TransferFakeActions(embedded_subtitle_ok=False, embedded_subtitle_chinese_audio=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            preview = Path(tmp) / "preview.json"
+            preview.write_text(
+                json.dumps({"ok": True, "episodes": list(range(1, 37)), "video_file_count": 36}),
+                encoding="utf-8",
+            )
+            strm_root = Path(tmp) / "strm"
+            season_root = strm_root / "series" / "折腰 {tmdbid=296753}" / "Season 1"
+            season_root.mkdir(parents=True)
+            for episode in range(1, 37):
+                (season_root / f"折腰 - S01E{episode:02d}.strm").write_text(
+                    f"https://mv3.example/redirect?path=/已整理/series/折腰%20%7Btmdbid%3D296753%7D/Season%201/E{episode:02d}.mkv&pickcode=secret",
+                    encoding="utf-8",
+                )
+            report = run_batch_transfer(
+                self._receive_plan(str(preview)),
+                output_dir=tmp,
+                config=FinalizeFakeConfig(),
+                approve_receive=True,
+                approve_transfer=True,
+                host_strm_root=str(strm_root),
+                actions=BatchTransferActions(
+                    receive_share=actions.receive_share,
+                    browse_cloud=actions.browse_cloud,
+                    audit_embedded_subtitles=actions.audit_embedded_subtitles,
+                    organize_transfer=actions.organize_transfer,
+                    ensure_path=actions.ensure_path,
+                ),
+            )
+
+        item = report["items"][0]
+        self.assertEqual(item["status"], "organized_requires_finalize")
+        self.assertTrue(item["embedded_subtitle_ok"])
+        self.assertFalse(item["embedded_subtitles_required"])
+        self.assertIn("organize", [call[0] for call in actions.calls])
+        embedded_call = next(call for call in actions.calls if call[0] == "embedded-subtitle")
+        self.assertEqual(embedded_call[1]["kwargs"]["embedded_subtitle_policy"], "auto")
+
+    def test_batch_transfer_run_required_policy_blocks_chinese_audio_without_embedded_subtitles(self) -> None:
+        actions = TransferFakeActions(embedded_subtitle_ok=False, embedded_subtitle_chinese_audio=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            preview = Path(tmp) / "preview.json"
+            preview.write_text(
+                json.dumps({"ok": True, "episodes": list(range(1, 37)), "video_file_count": 36}),
+                encoding="utf-8",
+            )
+            report = run_batch_transfer(
+                self._receive_plan(str(preview)),
+                output_dir=tmp,
+                config=FinalizeFakeConfig(),
+                approve_receive=True,
+                approve_transfer=True,
+                embedded_subtitle_policy="required",
+                actions=BatchTransferActions(
+                    receive_share=actions.receive_share,
+                    browse_cloud=actions.browse_cloud,
+                    audit_embedded_subtitles=actions.audit_embedded_subtitles,
+                    organize_transfer=actions.organize_transfer,
+                    ensure_path=actions.ensure_path,
+                ),
+            )
+
+        item = report["items"][0]
+        self.assertEqual(item["status"], "manual_review_missing_embedded_chinese_subtitles")
+        self.assertIn("embedded_chinese_subtitle_missing", item["blockers"])
         self.assertNotIn("organize", [call[0] for call in actions.calls])
 
     def test_batch_transfer_run_blocks_when_expected_staging_path_exists_before_receive(self) -> None:
@@ -1316,12 +1394,48 @@ class BatchRunnerTest(unittest.TestCase):
         commands = "\n".join(command["command"] for command in item["commands"])
         self.assertIn("--mp-path '/example/service/strm/series/折腰 (2025) {tmdbid=296753}/Season 1'", commands)
         self.assertIn("--cloud-media-path '/已整理/series/折腰 (2025) {tmdbid=296753}'", commands)
+        self.assertIn("--embedded-subtitle-policy auto", commands)
         self.assertIn("# approval required before execution", commands)
         self.assertNotIn("--approve-delete", commands)
         self.assertIn("<full-qb-hash-from-cleanup-preview>", commands)
         rendered = render_batch_finalize_plan(report, "markdown")
         self.assertIn("Batch Finalize Plan", rendered)
         self.assertIn("折腰", rendered)
+
+    def test_batch_finalize_plan_embedded_subtitle_policy_reaches_commands(self) -> None:
+        batch_plan = {
+            "mode": "readonly-batch-state-plan",
+            "settings": {
+                "cloud_root": "/已整理/series",
+                "host_strm_root": "/example/host/strm",
+                "emby_strm_root": "/example/service/strm",
+            },
+            "items": [
+                {
+                    "bucket": AUTO_CLEANUP,
+                    "title": "9号秘事",
+                    "tmdbid": 61746,
+                    "season": 8,
+                    "expected_episode_count": 6,
+                    "source_paths": ["/example/local-tv/9号秘事/Season 8"],
+                    "cloud_media_path": "/已整理/series/9号秘事 (2014) {tmdbid=61746}/Season 8",
+                    "strm_root": "/example/host/strm/series/9号秘事 (2014) {tmdbid=61746}/Season 8",
+                }
+            ],
+        }
+
+        report = build_batch_finalize_plan(
+            batch_plan,
+            env_file="/safe/.env",
+            embedded_subtitle_policy="required",
+        )
+        item = report["items"][0]
+        commands = "\n".join(command["command"] for command in item["commands"])
+
+        self.assertEqual(report["settings"]["embedded_subtitle_policy"], "required")
+        self.assertEqual(item["embedded_subtitle_policy"], "required")
+        self.assertEqual(item["command_context"]["embedded_subtitle_policy"], "required")
+        self.assertIn("--embedded-subtitle-policy required", commands)
 
     def test_batch_finalize_plan_blocks_stale_ready_rows_from_prior_review(self) -> None:
         batch_plan = {
@@ -1701,6 +1815,9 @@ class BatchRunnerTest(unittest.TestCase):
 
     def test_apply_expected_updates_builds_updated_finalize_plan(self) -> None:
         finalize_plan = self._finalize_plan()
+        finalize_plan["settings"] = {"embedded_subtitle_policy": "required"}
+        finalize_plan["items"][0]["embedded_subtitle_policy"] = "required"
+        finalize_plan["items"][0]["command_context"]["embedded_subtitle_policy"] = "required"
         expected_update_plan = {
             "mode": "readonly-finalize-remediation-expected-update-plan",
             "items": [
@@ -1736,6 +1853,7 @@ class BatchRunnerTest(unittest.TestCase):
         self.assertEqual(item["expected_episode_update"]["old_expected_episode_count"], 36)
         self.assertIn("--expected-episode-count 40", command_text)
         self.assertIn("--expected-nfo-count 40", command_text)
+        self.assertIn("--embedded-subtitle-policy required", command_text)
 
     def test_apply_expected_updates_can_apply_cloud_season_and_service_roots(self) -> None:
         finalize_plan = self._finalize_plan()

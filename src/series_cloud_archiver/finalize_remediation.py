@@ -1396,7 +1396,7 @@ def _category(status: str, blockers: Sequence[str]) -> str:
 def _next_action(category: str) -> str:
     return {
         "strm_mismatch": "先重跑 STRM 只读校验并比对云盘季目录，确认缺集/错季后再回到转存或 STRM 修复",
-        "embedded_subtitle_mismatch": "先用 strm-embedded-subtitle-audit 检查视频内封字幕流；没有内封中文或缺 probe 工具时保留本地并人工换源",
+        "embedded_subtitle_mismatch": "先用 strm-embedded-subtitle-audit 检查视频字幕/音轨流；按策略缺少必需内封中文或缺 probe 工具时保留本地并人工换源",
         "emby_strm_mismatch": "先重跑 STRM/NFO 只读校验，再用 STRM 服务侧路径触发 Emby Media/Updated 局部通知并验证入库集数",
         "cloud_path_missing": "先浏览/搜索 MV3 云盘目录，确认正确 Season 路径或目录命名，再修复 STRM target 或云盘目录",
         "cloud_duplicate_delete_review": "先复核云盘重复视频 dry-run 明细，确认 protected STRM target 完整后再单独审批重复视频删除",

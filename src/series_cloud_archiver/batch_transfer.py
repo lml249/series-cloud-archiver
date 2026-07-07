@@ -46,6 +46,7 @@ def run_batch_transfer(
     host_strm_root: str = "",
     embedded_subtitle_probe_binary: str = "",
     embedded_subtitle_probe_timeout: int = 45,
+    embedded_subtitle_policy: str = "auto",
     actions: Optional[BatchTransferActions] = None,
 ) -> Dict[str, object]:
     actions = actions or BatchTransferActions(ensure_path=ensure_mv3_115_path)
@@ -76,6 +77,7 @@ def run_batch_transfer(
                 host_strm_root=host_strm_root,
                 embedded_subtitle_probe_binary=embedded_subtitle_probe_binary,
                 embedded_subtitle_probe_timeout=embedded_subtitle_probe_timeout,
+                embedded_subtitle_policy=embedded_subtitle_policy,
             )
         )
 
@@ -103,14 +105,15 @@ def run_batch_transfer(
             "host_strm_root": host_strm_root,
             "embedded_subtitle_probe_binary": embedded_subtitle_probe_binary,
             "embedded_subtitle_probe_timeout": embedded_subtitle_probe_timeout,
+            "embedded_subtitle_policy": _normalize_embedded_subtitle_policy(embedded_subtitle_policy),
             "title_filters": filters,
         },
         "items": results,
         "safety": (
             "batch transfer runner is approval-gated: receive requires approve_receive=True and organize transfer "
             "requires approve_transfer=True. With receive approval it may ensure the staging root exists, receive to "
-            "that staging root, browse cloud folders, run a readonly embedded Chinese subtitle-stream audit against "
-            "actual staging video files, and only after that ask MV3 to organize videos plus STRM under approved roots. "
+            "that staging root, browse cloud folders, run a readonly media-stream audit against actual staging video "
+            "files, and only after the subtitle policy gate passes ask MV3 to organize videos plus STRM under approved roots. "
             "It does not scrape cloud media, refresh Emby, touch qBittorrent, delete hlinks/source files, or clean "
             "local storage. With preflight_staging=True and no receive approval it only browses the expected staging "
             "target paths."
@@ -131,7 +134,8 @@ def render_batch_transfer_run(report: Dict[str, object], output_format: str) -> 
         f"- Dry-run approval rows: `{report.get('dry_run_items', 0)}`",
         f"- Failed: `{report.get('failed_items', 0)}`",
         f"- Manual review: `{report.get('manual_review_items', 0)}`",
-        "- Safety: approval-gated receive/organize only after staging embedded Chinese subtitle audit; no scrape, Emby refresh, qB action, hlink/source deletion, or local cleanup.",
+        f"- Embedded subtitle policy: `{((report.get('settings') if isinstance(report.get('settings'), dict) else {}).get('embedded_subtitle_policy', 'auto'))}`",
+        "- Safety: approval-gated receive/organize only after staging media-stream subtitle policy gate; no scrape, Emby refresh, qB action, hlink/source deletion, or local cleanup.",
         "",
         "| Status | Title | TMDB | S | Receive | Browse | Organize | Reason |",
         "| --- | --- | ---: | ---: | --- | --- | --- | --- |",
@@ -184,6 +188,7 @@ def _run_transfer_item(
     host_strm_root: str,
     embedded_subtitle_probe_binary: str,
     embedded_subtitle_probe_timeout: int,
+    embedded_subtitle_policy: str,
 ) -> Dict[str, object]:
     title = str(item.get("title") or "")
     tmdbid = int(item.get("tmdbid") or 0)
@@ -206,6 +211,7 @@ def _run_transfer_item(
         "organize_recovered_after_request_failure": False,
         "post_verify_ok": False,
         "embedded_subtitle_ok": False,
+        "embedded_subtitle_policy": _normalize_embedded_subtitle_policy(embedded_subtitle_policy),
         "blockers": [],
         "warnings": [],
         "stage_reports": {},
@@ -322,30 +328,38 @@ def _run_transfer_item(
         row["blockers"] = _report_blockers(browse_report) or ["received_browse_failed"]
         return row
 
-    embedded_subtitle_report = actions.audit_embedded_subtitles(
-        _config_value(config, "mv3_base_url"),
-        _config_value(config, "mv3_token"),
-        path=str(browse_report.get("path") or ""),
-        folder_id=str(browse_report.get("folder_id") or ""),
-        title=title,
-        storage=storage,
-        expected_episode_count=expected_count,
-        expected_episode_min=expected_min,
-        expected_episode_max=expected_max,
-        limit=1150,
-        timeout=timeout,
-        probe_binary=embedded_subtitle_probe_binary,
-        probe_timeout=embedded_subtitle_probe_timeout,
-    )
-    embedded_subtitle_path = _stage_report_path(output_dir, prefix, "staging-embedded-subtitle")
-    _write_json(embedded_subtitle_path, embedded_subtitle_report)
-    row["stage_reports"]["staging_embedded_subtitle"] = str(embedded_subtitle_path)
-    row["embedded_subtitle_ok"] = bool(embedded_subtitle_report.get("ok"))
-    if not row["embedded_subtitle_ok"]:
-        row["status"] = "manual_review_missing_embedded_chinese_subtitles"
-        row["blockers"] = _report_blockers(embedded_subtitle_report) or ["embedded_chinese_subtitle_missing"]
-        row["warnings"] = sorted(set(_string_list(row.get("warnings")) + ["staging_kept_unorganized_requires_manual_review"]))
-        return row
+    policy = _normalize_embedded_subtitle_policy(embedded_subtitle_policy)
+    if policy == "disabled":
+        row["embedded_subtitle_ok"] = True
+        row["embedded_subtitles_required"] = False
+        row["warnings"] = sorted(set(_string_list(row.get("warnings")) + ["embedded_subtitle_gate_disabled"]))
+    else:
+        embedded_subtitle_report = actions.audit_embedded_subtitles(
+            _config_value(config, "mv3_base_url"),
+            _config_value(config, "mv3_token"),
+            path=str(browse_report.get("path") or ""),
+            folder_id=str(browse_report.get("folder_id") or ""),
+            title=title,
+            storage=storage,
+            expected_episode_count=expected_count,
+            expected_episode_min=expected_min,
+            expected_episode_max=expected_max,
+            limit=1150,
+            timeout=timeout,
+            probe_binary=embedded_subtitle_probe_binary,
+            probe_timeout=embedded_subtitle_probe_timeout,
+            embedded_subtitle_policy=policy,
+        )
+        embedded_subtitle_path = _stage_report_path(output_dir, prefix, "staging-embedded-subtitle")
+        _write_json(embedded_subtitle_path, embedded_subtitle_report)
+        row["stage_reports"]["staging_embedded_subtitle"] = str(embedded_subtitle_path)
+        row["embedded_subtitle_ok"] = bool(embedded_subtitle_report.get("ok"))
+        row["embedded_subtitles_required"] = _embedded_subtitles_required(embedded_subtitle_report)
+        if not row["embedded_subtitle_ok"]:
+            row["status"] = "manual_review_missing_embedded_chinese_subtitles"
+            row["blockers"] = _report_blockers(embedded_subtitle_report) or ["embedded_chinese_subtitle_missing"]
+            row["warnings"] = sorted(set(_string_list(row.get("warnings")) + ["staging_kept_unorganized_requires_manual_review"]))
+            return row
 
     if not approve_transfer:
         row["status"] = "transfer_approval_required"
@@ -1115,6 +1129,29 @@ def _string_list(value: object) -> List[str]:
     if not isinstance(value, list):
         return []
     return [str(item) for item in value if str(item)]
+
+
+def _normalize_embedded_subtitle_policy(value: str) -> str:
+    normalized = str(value or "auto").strip().lower().replace("_", "-")
+    aliases = {
+        "require": "required",
+        "strict": "required",
+        "skip": "disabled",
+        "off": "disabled",
+        "none": "disabled",
+    }
+    return aliases.get(normalized, normalized) if aliases.get(normalized, normalized) in {"auto", "required", "disabled"} else "auto"
+
+
+def _embedded_subtitles_required(report: Dict[str, object]) -> bool:
+    expected = report.get("expected") if isinstance(report.get("expected"), dict) else {}
+    summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
+    policy = _normalize_embedded_subtitle_policy(str(expected.get("embedded_subtitle_policy") or "required"))
+    if policy == "disabled":
+        return False
+    if policy == "required":
+        return True
+    return int(summary.get("missing_chinese_embedded_subtitle_count") or 0) == 0
 
 
 def _escape_cell(value: str) -> str:

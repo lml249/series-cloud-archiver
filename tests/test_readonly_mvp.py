@@ -3454,6 +3454,87 @@ class MoviePilotEvidenceTest(unittest.TestCase):
             self.assertIn("embedded_chinese_subtitle_missing", report["blockers"])
             self.assertEqual(report["summary"]["missing_chinese_embedded_subtitle_count"], 1)
 
+    def test_strm_embedded_subtitle_audit_auto_accepts_chinese_audio_without_subtitles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            strm_root = Path(tmp) / "strm" / "series" / "折腰 (2025) {tmdbid=296753}" / "Season 01"
+            strm_root.mkdir(parents=True)
+            (strm_root / "折腰 - S01E01.strm").write_text("/已整理/series/折腰 (2025) {tmdbid=296753}/Season 1/E01.mkv", encoding="utf-8")
+
+            def fake_probe(_tool: str, _target: str, _timeout: int) -> dict:
+                return {
+                    "ok": True,
+                    "subtitle_streams": [],
+                    "audio_streams": [
+                        {"index": 1, "codec_type": "audio", "codec_name": "aac", "language": "zho", "title": "Mandarin"}
+                    ],
+                }
+
+            report = audit_strm_embedded_subtitles(
+                [str(strm_root)],
+                expected_episode_count=1,
+                probe_runner=fake_probe,
+                embedded_subtitle_policy="auto",
+            )
+
+            self.assertTrue(report["ok"])
+            self.assertEqual(report["summary"]["missing_chinese_embedded_subtitle_count"], 1)
+            self.assertEqual(report["summary"]["missing_required_chinese_subtitle_count"], 0)
+            self.assertEqual(report["summary"]["files_with_chinese_audio_count"], 1)
+            self.assertIn("embedded_chinese_subtitle_missing_but_chinese_audio_present", report["warnings"])
+
+    def test_strm_embedded_subtitle_audit_auto_rejects_foreign_audio_without_subtitles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            strm_root = Path(tmp) / "strm" / "series" / "9号秘事 (2014) {tmdbid=61746}" / "Season 08"
+            strm_root.mkdir(parents=True)
+            (strm_root / "9号秘事 - S08E01.strm").write_text("/已整理/series/9号秘事 (2014) {tmdbid=61746}/Season 8/E01.mkv", encoding="utf-8")
+
+            def fake_probe(_tool: str, _target: str, _timeout: int) -> dict:
+                return {
+                    "ok": True,
+                    "subtitle_streams": [],
+                    "audio_streams": [
+                        {"index": 1, "codec_type": "audio", "codec_name": "aac", "language": "eng", "title": "English"}
+                    ],
+                }
+
+            report = audit_strm_embedded_subtitles(
+                [str(strm_root)],
+                expected_episode_count=1,
+                probe_runner=fake_probe,
+                embedded_subtitle_policy="auto",
+            )
+
+            self.assertFalse(report["ok"])
+            self.assertIn("embedded_chinese_subtitle_missing", report["blockers"])
+            self.assertEqual(report["summary"]["missing_required_chinese_subtitle_count"], 1)
+
+    def test_strm_embedded_subtitle_audit_disabled_uses_gate_disabled_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            strm_root = Path(tmp) / "strm" / "series" / "9号秘事 (2014) {tmdbid=61746}" / "Season 08"
+            strm_root.mkdir(parents=True)
+            (strm_root / "9号秘事 - S08E01.strm").write_text("/已整理/series/9号秘事 (2014) {tmdbid=61746}/Season 8/E01.mkv", encoding="utf-8")
+
+            def fake_probe(_tool: str, _target: str, _timeout: int) -> dict:
+                return {
+                    "ok": True,
+                    "subtitle_streams": [],
+                    "audio_streams": [
+                        {"index": 1, "codec_type": "audio", "codec_name": "aac", "language": "eng", "title": "English"}
+                    ],
+                }
+
+            report = audit_strm_embedded_subtitles(
+                [str(strm_root)],
+                expected_episode_count=1,
+                probe_runner=fake_probe,
+                embedded_subtitle_policy="disabled",
+            )
+
+            self.assertTrue(report["ok"])
+            self.assertEqual(report["summary"]["missing_required_chinese_subtitle_count"], 0)
+            self.assertIn("embedded_subtitle_gate_disabled", report["warnings"])
+            self.assertNotIn("embedded_chinese_subtitle_missing_but_chinese_audio_present", report["warnings"])
+
     def test_strm_embedded_subtitle_audit_blocks_when_probe_tool_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             strm_root = Path(tmp) / "strm" / "series" / "9号秘事 (2014) {tmdbid=61746}" / "Season 08"

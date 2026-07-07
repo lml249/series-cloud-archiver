@@ -501,6 +501,7 @@ def audit_mv3_cloud_embedded_subtitles(
     probe_binary: str = "",
     probe_timeout: int = 45,
     probe_runner: Optional[ProbeRunner] = None,
+    embedded_subtitle_policy: str = "required",
 ) -> Dict[str, object]:
     warnings: List[str] = []
     blockers: List[str] = []
@@ -561,6 +562,7 @@ def audit_mv3_cloud_embedded_subtitles(
         probe_timeout=probe_timeout,
         probe_runner=probe_runner,
         mode="mv3-cloud-embedded-subtitle-audit",
+        embedded_subtitle_policy=embedded_subtitle_policy,
     )
     audit["ok"] = bool(audit.get("ok")) and not blockers
     audit["path"] = normalized_path
@@ -583,9 +585,10 @@ def audit_mv3_cloud_embedded_subtitles(
     audit["safety"] = (
         "readonly MV3 cloud staging embedded-subtitle audit before organize/STRM generation; it may build "
         "temporary redirect probe URLs in memory from raw pickcodes, but the report does not write pickcodes "
-        "or redirect URLs. External subtitle sidecars do not satisfy this gate. No organize transfer, STRM "
-        "generation, scraping, Emby request, qBittorrent action, cloud media move/delete, hlink deletion, or "
-        "local source deletion is performed"
+        "or redirect URLs. External subtitle sidecars do not satisfy this gate; with auto policy, Chinese audio "
+        "streams can mark embedded Chinese subtitles as not required for Chinese-language media. No organize "
+        "transfer, STRM generation, scraping, Emby request, qBittorrent action, cloud media move/delete, hlink "
+        "deletion, or local source deletion is performed"
     )
     return audit
 
@@ -599,10 +602,13 @@ def render_mv3_cloud_embedded_subtitle_audit(report: Dict[str, object], output_f
         "",
         f"- OK: `{bool(report.get('ok'))}`",
         f"- Path: `{report.get('path', '')}`",
+        f"- Policy: `{(report.get('expected') if isinstance(report.get('expected'), dict) else {}).get('embedded_subtitle_policy', '')}`",
         f"- Videos: `{summary.get('cloud_video_file_count', 0)}`",
         f"- Episodes: `{summary.get('episode_count', 0)}`",
         f"- Files with embedded Chinese subtitles: `{summary.get('files_with_chinese_embedded_subtitle_count', 0)}`",
+        f"- Files with Chinese audio: `{summary.get('files_with_chinese_audio_count', 0)}`",
         f"- Missing embedded Chinese subtitles: `{summary.get('missing_chinese_embedded_subtitle_count', 0)}`",
+        f"- Missing required Chinese subtitles: `{summary.get('missing_required_chinese_subtitle_count', 0)}`",
         f"- Probe failures: `{summary.get('probe_failed_count', 0)}`",
         f"- Probe targets present: `{summary.get('probe_target_present_count', 0)}`",
         "- Safety: readonly staging media-stream audit before organize; sidecar subtitles do not satisfy this gate.",

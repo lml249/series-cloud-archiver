@@ -118,6 +118,7 @@ def run_batch_pipeline(
     nfo_sample_limit: int = 50,
     embedded_subtitle_probe_binary: str = "",
     embedded_subtitle_probe_timeout: int = 45,
+    embedded_subtitle_policy: str = "auto",
     actions: Optional[BatchPipelineActions] = None,
 ) -> JsonDict:
     """Run the safe batch state machine and persist every stage report.
@@ -281,6 +282,7 @@ def run_batch_pipeline(
             host_strm_root=host_strm_root,
             embedded_subtitle_probe_binary=embedded_subtitle_probe_binary,
             embedded_subtitle_probe_timeout=embedded_subtitle_probe_timeout,
+            embedded_subtitle_policy=embedded_subtitle_policy,
             actions=actions.transfer_actions,
         )
         phases.append(_write_phase(pipeline_dir, "08-transfer-run", transfer_run_report, ok=bool(transfer_run_report.get("ok"))))
@@ -337,6 +339,7 @@ def run_batch_pipeline(
         review_reports=provided_review_reports,
         offset=finalize_offset,
         limit=finalize_limit,
+        embedded_subtitle_policy=embedded_subtitle_policy,
     )
     phases.append(_write_phase(pipeline_dir, "12-finalize-plan", finalize_plan))
 
@@ -362,6 +365,7 @@ def run_batch_pipeline(
             nfo_sample_limit=nfo_sample_limit,
             embedded_subtitle_probe_binary=embedded_subtitle_probe_binary,
             embedded_subtitle_probe_timeout=embedded_subtitle_probe_timeout,
+            embedded_subtitle_policy=embedded_subtitle_policy,
             actions=actions.finalize_actions,
         )
         phases.append(_write_phase(pipeline_dir, "13-finalize-run", finalize_run_report, ok=bool(finalize_run_report.get("ok"))))
@@ -421,6 +425,7 @@ def run_batch_pipeline(
             "preflight_staging": preflight_staging,
             "embedded_subtitle_probe_binary": embedded_subtitle_probe_binary,
             "embedded_subtitle_probe_timeout": embedded_subtitle_probe_timeout,
+            "embedded_subtitle_policy": embedded_subtitle_policy,
             "run_finalize_stage": run_finalize_stage,
             "finalize_offset": finalize_offset,
             "finalize_limit": finalize_limit,

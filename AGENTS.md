@@ -16,6 +16,7 @@ When operating on a real media library, use the owning service first:
 - MoviePilot cleanup must go through this project's MP cleanup preview/execute/verify flow so qBittorrent tasks, torrent files, and hlink paths are deleted by MP when possible.
 - Emby refresh and stale/local source verification must go through this project's Emby CLI/API wrappers. For migrations, prefer `emby-media-updated` on STRM-side paths; full-library `emby-refresh-verify` is slow and requires explicit approval.
 - qBittorrent should be queried through this project for matching, seed-age gates, and `. !qB` audits.
+- Embedded subtitle gates are policy-aware. Batch transfer/finalize defaults to `auto`: foreign-language media must have embedded Chinese subtitle streams, while Chinese/Mandarin/Cantonese audio may pass without embedded subtitles and should be recorded as a diagnostic rather than a blocker. Use `required` only when every video must contain embedded Chinese subtitles. Sidecar subtitle files never satisfy this gate.
 - Direct shell/file/cloud manipulation is only a fallback after the project or upstream service lacks the needed capability. Prefer adding the missing capability to the project, testing it, committing it, pushing it, and deploying it before using a manual fallback.
 
 ## Public Safety Path Rule
