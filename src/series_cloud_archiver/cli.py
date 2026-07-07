@@ -1634,6 +1634,7 @@ def build_parser() -> argparse.ArgumentParser:
     cloud_sidecar_parser.add_argument("--limit", type=int, default=1150, help="Maximum folder items per browse request")
     cloud_sidecar_parser.add_argument("--max-depth", type=int, default=4, help="Maximum recursive folder depth")
     cloud_sidecar_parser.add_argument("--timeout", type=int, default=60, help="Per-request timeout in seconds")
+    cloud_sidecar_parser.add_argument("--require-subtitle-sidecars", action="store_true", help="Block when cloud media has videos but no subtitle sidecars, or fewer subtitle sidecars than videos")
     cloud_sidecar_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     cloud_sidecar_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
 
@@ -1647,6 +1648,8 @@ def build_parser() -> argparse.ArgumentParser:
     cloud_sidecar_batch_parser.add_argument("--start-index", type=int, default=1, help="1-based first title-folder index to scan")
     cloud_sidecar_batch_parser.add_argument("--title-limit", type=int, default=0, help="Maximum title folders to scan; 0 means all from start-index")
     cloud_sidecar_batch_parser.add_argument("--timeout", type=int, default=60, help="Per-request timeout in seconds")
+    cloud_sidecar_batch_parser.add_argument("--require-subtitle-sidecars", action="store_true", help="Block titles that have videos but no subtitle sidecars, or fewer subtitle sidecars than videos")
+    cloud_sidecar_batch_parser.add_argument("--include-all", action="store_true", help="Include every scanned title in the report, not just flagged titles")
     cloud_sidecar_batch_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     cloud_sidecar_batch_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
 
@@ -4722,6 +4725,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             limit=args.limit,
             max_depth=args.max_depth,
             timeout=args.timeout,
+            require_subtitle_sidecars=args.require_subtitle_sidecars,
         )
         rendered = render_mv3_cloud_media_sidecar_verify_report(report, args.format)
         if args.output:
@@ -4745,6 +4749,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             start_index=args.start_index,
             title_limit=args.title_limit,
             timeout=args.timeout,
+            require_subtitle_sidecars=args.require_subtitle_sidecars,
+            include_all=args.include_all,
         )
         rendered = render_mv3_cloud_media_sidecar_batch_verify_report(report, args.format)
         if args.output:

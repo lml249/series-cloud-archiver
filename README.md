@@ -1307,6 +1307,19 @@ PYTHONPATH=src python3 -m series_cloud_archiver mv3-organize-transfer-from-brows
 
 整理转存成功后，下一步必须先验证两边：云盘媒体目录只应该有视频和可播放用字幕旁挂，不能有 `.nfo/.jpg/.jpeg/.png/.webp`；STRM 目录才是后续刮削和 Emby 入库对象。也就是说，删除本地 hlink 或 qB 种子前，至少要同时拿到 `mv3-cloud-browse`、`mv3-cloud-media-sidecar-verify`、`strm-verify` 和局部 Emby 验证报告。
 
+如果本地资源是否保留取决于中文字幕，先额外跑只读字幕旁挂审计。这个审计只检查云盘实体目录中的 `.ass/.srt/.ssa/.sub/.idx/.sup/.vtt` 等外部字幕旁挂；它不会证明视频内嵌字幕存在，也不会写云盘、STRM、MP、Emby、qB 或本地文件：
+
+```bash
+PYTHONPATH=src python3 -m series_cloud_archiver mv3-cloud-media-sidecar-batch-verify \
+  --env-file .env \
+  --root-path /已整理/series \
+  --require-subtitle-sidecars \
+  --format json \
+  --output reports/cloud-subtitle-sidecar-audit.json
+```
+
+对于分享接收后已经能在 browse 报告里看到字幕旁挂的条目，MV3 整理请求会开启 `copy_subtitles`，并在整理后复核目标字幕旁挂数量；如果源侧有字幕但 `/已整理` 目标没有保留下来，runner 会阻断该项进入 finalize/cleanup。
+
 批量场景不要再把 `batch-finalize-plan` 里的命令一条条手工复制执行。先生成 finalize plan，再交给 `batch-finalize-run` 按顺序跑门禁：
 
 ```bash

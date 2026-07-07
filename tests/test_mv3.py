@@ -3153,6 +3153,66 @@ class MV3ProbeTest(unittest.TestCase):
         self.assertIn("mv3_license_required", report["warnings"])
         self.assertEqual(report["scan"]["folders"][0]["error"], "mv3_license_required")
 
+    def test_cloud_media_sidecar_batch_verify_can_require_subtitle_sidecars(self) -> None:
+        class FakeResponse:
+            status = 200
+
+            def __init__(self, payload):
+                self.payload = payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, _exc_type, _exc, _tb):
+                return False
+
+            def read(self, _limit=-1):
+                return json.dumps(self.payload, ensure_ascii=False).encode("utf-8")
+
+            @property
+            def headers(self):
+                return {"Content-Type": "application/json"}
+
+        def fake_urlopen(request, timeout):
+            parsed = urllib.parse.urlparse(request.full_url)
+            query = urllib.parse.parse_qs(parsed.query)
+            if parsed.path.endswith("/api/v1/files/cloud/info"):
+                return FakeResponse({"success": True, "data": {"file_name": "series", "file_id": "root-id", "is_dir": True}})
+            if parsed.path.endswith("/api/v1/files/cloud/browse"):
+                cid = query.get("cid", [""])[0]
+                if cid == "root-id":
+                    return FakeResponse({"success": True, "data": {"items": [{"name": "Inside No. 9", "file_id": "title-id", "is_dir": True}]}})
+                if cid == "title-id":
+                    return FakeResponse({"success": True, "data": {"items": [{"name": "Season 1", "file_id": "season-id", "is_dir": True}]}})
+                if cid == "season-id":
+                    return FakeResponse(
+                        {
+                            "success": True,
+                            "data": {
+                                "items": [
+                                    {"name": "Inside.No.9.S01E01.mkv", "fid": "video-1", "is_dir": False},
+                                    {"name": "Inside.No.9.S01E02.mkv", "fid": "video-2", "is_dir": False},
+                                ]
+                            },
+                        }
+                    )
+            raise AssertionError(f"unexpected url: {request.full_url}")
+
+        with patch("urllib.request.urlopen", fake_urlopen):
+            report = batch_verify_mv3_cloud_media_sidecars(
+                "http://mv3.example",
+                "token",
+                root_path="/已整理/series",
+                require_subtitle_sidecars=True,
+            )
+
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["summary"]["titles_with_subtitle_sidecar_gaps"], 1)
+        self.assertEqual(report["items"][0]["title"], "Inside No. 9")
+        self.assertIn("cloud_media_subtitle_sidecars_missing", report["items"][0]["blockers"])
+        rendered = render_mv3_cloud_media_sidecar_batch_verify_report(report, "markdown")
+        self.assertIn("Titles with subtitle sidecar gaps: `1`", rendered)
+
     def test_cloud_media_sidecar_cleanup_dry_run_plans_metadata_only(self) -> None:
         calls = []
 
@@ -5770,12 +5830,62 @@ class MV3ProbeTest(unittest.TestCase):
 
         self.assertTrue(report["ok"])
         self.assertEqual(seen["body"]["files"], [{"source_path": "/未整理/Demo/Demo.S01E01.mkv", "source_file_id": "video-1", "is_cloud_source": True, "name": "Demo.S01E01.mkv"}])
+        self.assertFalse(seen["body"]["copy_subtitles"])
         self.assertFalse(seen["body"]["copy_non_media"])
         self.assertEqual(report["excluded_metadata_sidecar_count"], 2)
         self.assertIn("metadata_sidecars_excluded_from_organize_transfer", report["warnings"])
         self.assertEqual([item["name"] for item in report["excluded_metadata_sidecars"]], ["Demo.S01E01.nfo", "poster.jpg"])
         self.assertIn("Excluded metadata sidecars: `2`", render_mv3_organize_transfer_report(report, "markdown"))
         self.assertIn("scraping", report["safety"].lower())
+
+    def test_organize_transfer_copies_source_subtitle_sidecars_when_present(self) -> None:
+        seen = {}
+        browse_report = {
+            "path": "/未整理/Demo",
+            "items": [
+                {"name": "Demo.S01E01.mkv", "kind": "file", "media_kind": "video", "episode": 1, "file_id": "video-1"},
+                {"name": "Demo.S01E01.zh.ass", "kind": "file", "media_kind": "subtitle_sidecar", "episode": 1, "file_id": "sub-1"},
+            ],
+        }
+
+        class FakeResponse:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, _exc_type, _exc, _tb):
+                return False
+
+            def read(self, _limit=-1):
+                return b'{"success":true,"data":{"task_id":"task-1"}}'
+
+            @property
+            def headers(self):
+                return {"Content-Type": "application/json"}
+
+        def fake_urlopen(request, timeout):
+            seen["body"] = json.loads(request.data.decode("utf-8"))
+            return FakeResponse()
+
+        with patch("urllib.request.urlopen", fake_urlopen):
+            report = execute_mv3_organize_transfer_from_browse_report(
+                "http://mv3.example",
+                "token",
+                browse_report,
+                target_dir="/已整理",
+                strm_dir="/strm",
+                tmdb_id=123,
+                expected_episode_count=1,
+                expected_episode_min=1,
+                expected_episode_max=1,
+            )
+
+        self.assertTrue(report["ok"])
+        self.assertTrue(seen["body"]["copy_subtitles"])
+        self.assertFalse(seen["body"]["copy_non_media"])
+        self.assertEqual(report["source_subtitle_sidecar_count"], 1)
+        self.assertEqual(report["request_summary"]["copy_subtitles"], True)
 
     def test_organize_transfer_reports_timeout_without_throwing(self) -> None:
         browse_report = {

@@ -393,6 +393,7 @@ class TransferFakeActions:
         staging_remains: bool = False,
         organized_title_with_year: bool = False,
         organize_fails_after_side_effect: bool = False,
+        subtitle_lost_after_organize: bool = False,
         received_name: str = "折腰",
         direct_received_browse_missing: bool = False,
         receive_already_completed: bool = False,
@@ -403,6 +404,7 @@ class TransferFakeActions:
         self.staging_remains = staging_remains
         self.organized_title_with_year = organized_title_with_year
         self.organize_fails_after_side_effect = organize_fails_after_side_effect
+        self.subtitle_lost_after_organize = subtitle_lost_after_organize
         self.received_name = received_name
         self.direct_received_browse_missing = direct_received_browse_missing
         self.receive_already_completed = receive_already_completed
@@ -586,12 +588,27 @@ class TransferFakeActions:
             episodes = list(range(1, 37))
             if self.duplicate_after_organize:
                 episodes = sorted(episodes + [33])
+            subtitle_items = (
+                []
+                if self.subtitle_lost_after_organize
+                else [
+                    {
+                        "kind": "file",
+                        "media_kind": "subtitle_sidecar",
+                        "name": f"折腰 - S01E{episode:02d}.zh.ass",
+                        "episode": episode,
+                        "file_id": f"organized-subtitle-{index}",
+                    }
+                    for index, episode in enumerate(range(1, 37), start=1)
+                ]
+            )
             return {
                 "mode": "readonly-mv3-cloud-browse",
                 "ok": True,
                 "path": path,
                 "summary": {
                     "video_file_count": len(episodes),
+                    "subtitle_sidecar_file_count": len(subtitle_items),
                     "metadata_sidecar_file_count": 0,
                 },
                 "items": [
@@ -603,7 +620,7 @@ class TransferFakeActions:
                         "file_id": f"organized-{index}",
                     }
                     for index, episode in enumerate(episodes, start=1)
-                ],
+                ] + subtitle_items,
                 "warnings": [],
             }
         if path.startswith("/未整理/") and self.organized and not self.staging_remains:
@@ -700,6 +717,7 @@ class TransferFakeActions:
             "source_path": "/未整理/折腰",
             "target_dir": kwargs.get("target_dir"),
             "strm_dir": kwargs.get("strm_dir"),
+            "source_subtitle_sidecar_count": 36 if self.subtitle_lost_after_organize else 0,
             "blockers": [],
             "warnings": [],
         }
@@ -875,6 +893,42 @@ class BatchRunnerTest(unittest.TestCase):
         self.assertIn("staging_target_ensure", report["items"][0]["stage_reports"])
         self.assertIn("strm_output_verify", report["items"][0]["stage_reports"])
         self.assertEqual(len(stage_files), 8)
+
+    def test_batch_transfer_run_blocks_when_source_subtitles_are_lost_after_organize(self) -> None:
+        actions = TransferFakeActions(subtitle_lost_after_organize=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            strm_root = Path(tmp) / "strm"
+            season_root = strm_root / "series" / "折腰 (2025) {tmdbid=296753}" / "Season 1"
+            season_root.mkdir(parents=True)
+            for episode in range(1, 37):
+                (season_root / f"折腰 - S01E{episode:02d}.strm").write_text(
+                    f"/已整理/series/折腰 (2025) {{tmdbid=296753}}/Season 1/折腰 - S01E{episode:02d}.mkv\n",
+                    encoding="utf-8",
+                )
+            preview = Path(tmp) / "preview.json"
+            preview.write_text(
+                json.dumps({"ok": True, "episodes": list(range(1, 37)), "video_file_count": 36}),
+                encoding="utf-8",
+            )
+            report = run_batch_transfer(
+                self._receive_plan(str(preview)),
+                output_dir=tmp,
+                config=FinalizeFakeConfig(),
+                approve_receive=True,
+                approve_transfer=True,
+                host_strm_root=str(strm_root),
+                actions=BatchTransferActions(
+                    receive_share=actions.receive_share,
+                    browse_cloud=actions.browse_cloud,
+                    organize_transfer=actions.organize_transfer,
+                    ensure_path=actions.ensure_path,
+                ),
+            )
+
+        item = report["items"][0]
+        self.assertFalse(report["ok"])
+        self.assertEqual(item["status"], "failed_post_organize_verify")
+        self.assertIn("organized_subtitle_sidecars_missing", item["blockers"])
 
     def test_batch_transfer_run_blocks_when_expected_staging_path_exists_before_receive(self) -> None:
         actions = TransferFakeActions(staging_preexists=True)

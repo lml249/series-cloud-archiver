@@ -1060,6 +1060,7 @@ def verify_mv3_cloud_media_sidecars(
     limit: int = 1150,
     max_depth: int = 4,
     timeout: int = 60,
+    require_subtitle_sidecars: bool = False,
 ) -> Dict[str, object]:
     client = MV3Client(base_url, token, timeout=timeout)
     warnings: List[str] = []
@@ -1102,6 +1103,7 @@ def verify_mv3_cloud_media_sidecars(
             blockers.append("mv3_license_required")
         if int(scan.get("metadata_sidecar_file_count") or 0) > 0:
             blockers.append("cloud_media_metadata_sidecar_present")
+        blockers.extend(_subtitle_sidecar_blockers(scan, require_subtitle_sidecars))
         if scan.get("truncated"):
             blockers.append("cloud_media_scan_truncated")
 
@@ -1114,6 +1116,7 @@ def verify_mv3_cloud_media_sidecars(
         "storage": storage,
         "limit": limit,
         "max_depth": max_depth,
+        "require_subtitle_sidecars": require_subtitle_sidecars,
         "info_status": info_status,
         "info_content_type": info_content_type,
         "folder_info": _cloud_info_summary(info) if info else {},
@@ -1135,6 +1138,8 @@ def batch_verify_mv3_cloud_media_sidecars(
     title_limit: int = 0,
     start_index: int = 1,
     timeout: int = 60,
+    require_subtitle_sidecars: bool = False,
+    include_all: bool = False,
 ) -> Dict[str, object]:
     client = MV3Client(base_url, token, timeout=timeout)
     warnings: List[str] = []
@@ -1212,10 +1217,11 @@ def batch_verify_mv3_cloud_media_sidecars(
         total_visited_folders += int(scan.get("visited_folder_count") or 0)
         if metadata_count > 0:
             item_blockers.append("cloud_media_metadata_sidecar_present")
+        item_blockers.extend(_subtitle_sidecar_blockers(scan, require_subtitle_sidecars))
         if item_blockers:
             blockers.extend(item_blockers)
         warnings.extend(item_warnings)
-        if metadata_count > 0 or item_blockers or item_warnings:
+        if include_all or metadata_count > 0 or item_blockers or item_warnings:
             items.append(
                 {
                     "index": offset,
@@ -1248,6 +1254,12 @@ def batch_verify_mv3_cloud_media_sidecars(
             for item in items
             if isinstance(item.get("scan"), dict) and int(item["scan"].get("metadata_sidecar_file_count") or 0) > 0
         ),
+        "titles_with_subtitle_sidecar_gaps": sum(
+            1
+            for item in items
+            if isinstance(item.get("blockers"), list)
+            and any(str(blocker).startswith("cloud_media_subtitle_sidecar") for blocker in item["blockers"])
+        ),
         "metadata_sidecar_file_count": total_metadata_sidecars,
         "video_file_count": total_video_files,
         "subtitle_sidecar_file_count": total_subtitle_sidecars,
@@ -1264,6 +1276,8 @@ def batch_verify_mv3_cloud_media_sidecars(
         "storage": storage,
         "limit": limit,
         "max_depth": max_depth,
+        "require_subtitle_sidecars": require_subtitle_sidecars,
+        "include_all": include_all,
         "info_status": info_status,
         "info_content_type": info_content_type,
         "browse_status": browse_status,
@@ -1278,6 +1292,20 @@ def batch_verify_mv3_cloud_media_sidecars(
             "No cloud media move/delete, STRM generation, qBittorrent action, hlink deletion, local filesystem deletion, or scraping is performed."
         ),
     }
+
+
+def _subtitle_sidecar_blockers(scan: Dict[str, object], require_subtitle_sidecars: bool) -> List[str]:
+    if not require_subtitle_sidecars:
+        return []
+    video_count = int(scan.get("video_file_count") or 0)
+    subtitle_count = int(scan.get("subtitle_sidecar_file_count") or 0)
+    if video_count <= 0:
+        return []
+    if subtitle_count <= 0:
+        return ["cloud_media_subtitle_sidecars_missing"]
+    if subtitle_count < video_count:
+        return ["cloud_media_subtitle_sidecar_count_below_video_count"]
+    return []
 
 
 def cleanup_mv3_cloud_media_sidecars(
@@ -1664,6 +1692,7 @@ def render_mv3_cloud_media_sidecar_verify_report(report: Dict[str, object], outp
         f"- Folders scanned: `{scan.get('visited_folder_count', 0)}`",
         f"- Video files: `{scan.get('video_file_count', 0)}`",
         f"- Subtitle sidecars: `{scan.get('subtitle_sidecar_file_count', 0)}`",
+        f"- Subtitle sidecars required: `{bool(report.get('require_subtitle_sidecars'))}`",
         f"- Metadata sidecars: `{scan.get('metadata_sidecar_file_count', 0)}`",
         "- Safety: readonly cloud media sidecar verification only; no writes were performed.",
     ]
@@ -1698,9 +1727,11 @@ def render_mv3_cloud_media_sidecar_batch_verify_report(report: Dict[str, object]
         f"- Start index: `{summary.get('start_index', 1)}`",
         f"- Title limit: `{summary.get('title_limit', 0)}`",
         f"- Titles with metadata sidecars: `{summary.get('titles_with_metadata_sidecars', 0)}`",
+        f"- Titles with subtitle sidecar gaps: `{summary.get('titles_with_subtitle_sidecar_gaps', 0)}`",
         f"- Metadata sidecars: `{summary.get('metadata_sidecar_file_count', 0)}`",
         f"- Video files: `{summary.get('video_file_count', 0)}`",
         f"- Subtitle sidecars: `{summary.get('subtitle_sidecar_file_count', 0)}`",
+        f"- Subtitle sidecars required: `{bool(report.get('require_subtitle_sidecars'))}`",
         f"- Truncated titles: `{summary.get('truncated_title_count', 0)}`",
         "- Safety: readonly batch cloud media sidecar verification only; no writes were performed.",
     ]
@@ -1715,8 +1746,8 @@ def render_mv3_cloud_media_sidecar_batch_verify_report(report: Dict[str, object]
                 "",
                 "## Flagged Titles",
                 "",
-                "| # | Title | Metadata sidecars | Truncated | Blockers |",
-                "| ---: | --- | ---: | --- | --- |",
+                "| # | Title | Videos | Subtitles | Metadata sidecars | Truncated | Blockers |",
+                "| ---: | --- | ---: | ---: | ---: | --- | --- |",
             ]
         )
         for item in items[:80]:
@@ -1724,9 +1755,11 @@ def render_mv3_cloud_media_sidecar_batch_verify_report(report: Dict[str, object]
                 continue
             scan = item.get("scan") if isinstance(item.get("scan"), dict) else {}
             lines.append(
-                "| {index} | {title} | {metadata} | {truncated} | {blockers} |".format(
+                "| {index} | {title} | {videos} | {subtitles} | {metadata} | {truncated} | {blockers} |".format(
                     index=item.get("index") or "",
                     title=_escape(str(item.get("title") or "")),
+                    videos=scan.get("video_file_count", 0),
+                    subtitles=scan.get("subtitle_sidecar_file_count", 0),
                     metadata=scan.get("metadata_sidecar_file_count", 0),
                     truncated=bool(scan.get("truncated")),
                     blockers=_escape(", ".join(str(blocker) for blocker in item.get("blockers", []) if blocker)),
@@ -2644,6 +2677,7 @@ def execute_mv3_organize_transfer_from_browse_report(
     items = [item for item in browse_report.get("items", []) if isinstance(item, dict)]
     file_items = [item for item in items if str(item.get("kind") or "") == "file"]
     media_items = [item for item in file_items if _browse_report_item_media_kind(item) == "video"]
+    subtitle_sidecar_items = [item for item in file_items if _browse_report_item_media_kind(item) == "subtitle_sidecar"]
     metadata_sidecar_items = [item for item in file_items if _browse_report_item_media_kind(item) == "metadata_sidecar"]
     files = _transfer_files_from_cloud_browse_items(media_items, source_path)
     report = _execute_mv3_organize_transfer_from_files(
@@ -2666,6 +2700,7 @@ def execute_mv3_organize_transfer_from_browse_report(
         dry_run=False,
         timeout=timeout,
         require_source_file_id=True,
+        subtitle_sidecar_items=subtitle_sidecar_items,
         metadata_sidecar_items=metadata_sidecar_items,
     )
     return report
@@ -2712,6 +2747,7 @@ def execute_mv3_organize_transfer_from_scan_report(
         dry_run=False,
         timeout=timeout,
         require_source_file_id=bool(scan_report.get("is_cloud_source")),
+        subtitle_sidecar_items=[],
         metadata_sidecar_items=[],
     )
 
@@ -2760,6 +2796,7 @@ def execute_mv3_organize_transfer_from_confirmed_local_map(
         dry_run=dry_run,
         timeout=timeout,
         require_source_file_id=False,
+        subtitle_sidecar_items=[],
         metadata_sidecar_items=[],
     )
     if mapping_blockers:
@@ -2884,6 +2921,7 @@ def _execute_mv3_organize_transfer_from_files(
     dry_run: bool,
     timeout: int,
     require_source_file_id: bool,
+    subtitle_sidecar_items: List[Dict[str, object]],
     metadata_sidecar_items: List[Dict[str, object]],
 ) -> Dict[str, object]:
     warnings: List[str] = []
@@ -2913,6 +2951,7 @@ def _execute_mv3_organize_transfer_from_files(
 
     if metadata_sidecar_items:
         warnings.append("metadata_sidecars_excluded_from_organize_transfer")
+    copy_subtitles = bool(subtitle_sidecar_items)
     episode_numbers = _episode_numbers_from_scan_items(files)
     expected_episode_list = sorted({int(item) for item in (expected_episodes or []) if int(item) > 0})
     expected_episode_set = set(expected_episode_list)
@@ -2951,7 +2990,7 @@ def _execute_mv3_organize_transfer_from_files(
         "tmdb_id": tmdb_id,
         "enable_primary_category": True,
         "enable_secondary_category": True,
-        "copy_subtitles": False,
+        "copy_subtitles": copy_subtitles,
         "copy_non_media": False,
         "background": background,
     }
@@ -3038,6 +3077,11 @@ def _execute_mv3_organize_transfer_from_files(
         "missing_expected": missing_expected,
         "unexpected_episodes": extra_episodes,
         "file_count": len(files),
+        "source_subtitle_sidecar_count": len(subtitle_sidecar_items),
+        "source_subtitle_sidecars": [
+            _browse_report_item_summary(item, index)
+            for index, item in enumerate(subtitle_sidecar_items[:50], start=1)
+        ],
         "excluded_metadata_sidecar_count": len(metadata_sidecar_items),
         "excluded_metadata_sidecars": [
             _browse_report_item_summary(item, index)
@@ -3051,7 +3095,8 @@ def _execute_mv3_organize_transfer_from_files(
         "safety": (
             f"approved MV3 organize transfer; request is built only from video files in a {source_description} "
             "and sends one /api/v1/organize/transfer call. Cloud storage is used only for transfer and STRM generation; "
-            "cloud media metadata sidecars are not copied, and scraping must happen against the STRM library side. "
+            "cloud media subtitle sidecars are copied when source browse proves they exist; metadata sidecars are not copied, "
+            "and scraping must happen against the STRM library side. "
             "No qBittorrent action, hlink deletion, local filesystem deletion, or MP cleanup is performed"
         ),
     }
@@ -6796,6 +6841,8 @@ def _organize_transfer_request_summary(request_body: Dict[str, object]) -> Dict[
         "is_cloud_target": bool(request_body.get("is_cloud_target")),
         "mode": request_body.get("mode") or "",
         "background": bool(request_body.get("background")),
+        "copy_subtitles": bool(request_body.get("copy_subtitles")),
+        "copy_non_media": bool(request_body.get("copy_non_media")),
         "file_count": len(files),
         "files": [
             {

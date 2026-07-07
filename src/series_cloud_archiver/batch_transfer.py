@@ -391,6 +391,7 @@ def _run_transfer_item(
     verify_blockers = _post_organize_verify_blockers(
         organized_browse,
         staging_browse,
+        organize_report=organize_report,
         strm_output_report=strm_output_report,
         expected_count=expected_count,
         expected_min=expected_min,
@@ -841,6 +842,7 @@ def _post_organize_verify_blockers(
     organized_browse: Dict[str, object],
     staging_browse: Dict[str, object],
     *,
+    organize_report: Optional[Dict[str, object]] = None,
     strm_output_report: Optional[Dict[str, object]] = None,
     expected_count: int,
     expected_min: int,
@@ -870,6 +872,10 @@ def _post_organize_verify_blockers(
         blockers.append("organized_duplicate_episodes_present")
     if int(organized_summary.get("metadata_sidecar_file_count") or 0) > 0:
         blockers.append("organized_metadata_sidecars_present")
+    source_subtitle_count = int(organize_report.get("source_subtitle_sidecar_count") or 0) if isinstance(organize_report, dict) else 0
+    organized_subtitle_count = int(organized_summary.get("subtitle_sidecar_file_count") or 0)
+    if source_subtitle_count > 0 and organized_subtitle_count < source_subtitle_count:
+        blockers.append("organized_subtitle_sidecars_missing")
     if int(staging_summary.get("video_file_count") or 0) > 0:
         blockers.append("staging_video_files_remain")
     if not staging_browse.get("ok") and not _staging_path_absent(staging_browse):
