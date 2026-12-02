@@ -13,7 +13,7 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 from .episode import VIDEO_EXTENSIONS
 from .models import FileSystemSeries, MPSubscriptionEvidence
 from .path_safety import cloud_media_paths, non_strm_side_paths
-from .redaction import redact_sensitive_text
+from .redaction import redact_sensitive_data, redact_sensitive_text
 
 
 TV_TYPE = "电视剧"
@@ -88,7 +88,7 @@ class MoviePilotClient:
                 return {
                     "http_status": response.status,
                     "ok": 200 <= response.status < 300,
-                    "response": json.loads(text) if text else {},
+                    "response": _parse_json_object(text),
                 }
         except urllib.error.HTTPError as exc:
             text = exc.read().decode("utf-8", "replace")
@@ -119,7 +119,7 @@ class MoviePilotClient:
                     "http_status": response.status,
                     "ok": 200 <= response.status < 300,
                     "request": safe_body,
-                    "response": json.loads(text) if text else {},
+                    "response": _parse_json_object(text),
                 }
         except urllib.error.HTTPError as exc:
             text = exc.read().decode("utf-8", "replace")
@@ -789,7 +789,8 @@ def _parse_json_object(text: str) -> Dict[str, object]:
         parsed = json.loads(text) if text else {}
     except json.JSONDecodeError:
         return {"raw": redact_sensitive_text(text)}
-    return parsed if isinstance(parsed, dict) else {"data": parsed}
+    redacted = redact_sensitive_data(parsed)
+    return redacted if isinstance(redacted, dict) else {"data": redacted}
 
 
 def _network_error_type(exc: BaseException) -> str:

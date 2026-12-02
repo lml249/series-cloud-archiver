@@ -187,6 +187,28 @@ class ReadonlyScanTest(unittest.TestCase):
             self.assertEqual(by_title["Demo Show (2026) {tmdbid=123} Season 01"].seasons, [1])
             self.assertEqual(by_title["Demo Show (2026) {tmdbid=123} Season 02"].video_count, 3)
 
+    def test_mixed_root_and_season_layout_does_not_duplicate_videos(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "TV"
+            show = root / "Demo Show (2026) {tmdbid=123}"
+            for episode in [1, 2, 3]:
+                touch(show / "Season 01" / f"Demo.Show.S01E{episode:02d}.mkv")
+            touch(show / "Demo.Show.S01E04.mkv")
+
+            report = scan(
+                ScanConfig(
+                    media_roots=[str(root)],
+                    include_qb=False,
+                    min_seed_days=0,
+                    min_age_days=0,
+                    max_depth=2,
+                )
+            )
+
+            self.assertEqual(report.total_series, 1)
+            self.assertEqual(report.candidates[0].video_count, 4)
+            self.assertEqual(report.candidates[0].episode_numbers, [1, 2, 3, 4])
+
     def test_mp_subscription_history_can_prove_completion(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "TV"
@@ -1820,6 +1842,29 @@ class EmbyRefreshVerifyTest(unittest.TestCase):
         self.assertNotIn("secret-key", rendered)
         self.assertNotIn("also-secret", rendered)
 
+    def test_emby_refresh_redacts_sensitive_json_response_fields(self) -> None:
+        class FakeResponse:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, _exc_type, _exc, _tb):
+                return False
+
+            def read(self):
+                return b'{"AccessToken":"emby-example-token","nested":{"password":"emby-example-password"}}'
+
+        with patch("urllib.request.urlopen", return_value=FakeResponse()):
+            result = EmbyClient("http://emby.example", "local-token").refresh_library()
+
+        rendered = json.dumps(result, ensure_ascii=False)
+        self.assertTrue(result["ok"])
+        self.assertNotIn("emby-example-token", rendered)
+        self.assertNotIn("emby-example-password", rendered)
+        self.assertEqual(result["response"]["AccessToken"], "[REDACTED]")
+        self.assertEqual(result["response"]["nested"]["password"], "[REDACTED]")
+
     def test_verify_emby_library_paths_reads_sqlite_uri_with_special_chars(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "emby?library#1.db"
@@ -2498,6 +2543,31 @@ class MoviePilotEvidenceTest(unittest.TestCase):
         )
         self.assertEqual(result["request"]["path"], "/example/container/mv3/strm/series/Demo Series (2026) {tmdbid=1}")
         self.assertEqual(result["response"], {"success": True, "message": "queued"})
+
+    def test_moviepilot_client_redacts_sensitive_json_response_fields(self) -> None:
+        class FakeResponse:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, _exc_type, _exc, _tb):
+                return False
+
+            def read(self):
+                return b'{"success":true,"access_token":"mp-example-token","nested":{"password":"mp-example-password"}}'
+
+        with patch("urllib.request.urlopen", return_value=FakeResponse()):
+            result = MoviePilotClient("http://moviepilot.example", "local-token").scrape_media(
+                "/example/container/mv3/strm/series/Demo Series (2026) {tmdbid=1}"
+            )
+
+        rendered = json.dumps(result, ensure_ascii=False)
+        self.assertTrue(result["ok"])
+        self.assertNotIn("mp-example-token", rendered)
+        self.assertNotIn("mp-example-password", rendered)
+        self.assertEqual(result["response"]["access_token"], "[REDACTED]")
+        self.assertEqual(result["response"]["nested"]["password"], "[REDACTED]")
 
     def test_moviepilot_client_scrape_media_reports_timeout_without_raising(self) -> None:
         def fake_urlopen(_request, timeout):
@@ -3397,6 +3467,9 @@ class MoviePilotEvidenceTest(unittest.TestCase):
             self.assertTrue(report["ok"])
             sample = report["strm"]["roots"][0]["sample_files"][0]
             self.assertIn("校园之外", sample)
+            rendered = json.dumps(report, ensure_ascii=False)
+            self.assertNotIn("pickcode=secret", rendered)
+            self.assertNotIn("https://mv3.example/redirect", rendered)
 
     def test_strm_embedded_subtitle_audit_accepts_internal_chinese_stream(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -3549,6 +3622,36 @@ class MoviePilotEvidenceTest(unittest.TestCase):
 
             self.assertFalse(report["ok"])
             self.assertIn("media_probe_tool_missing", report["blockers"])
+
+    def test_strm_embedded_subtitle_audit_redacts_probe_failure_url(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            strm_root = Path(tmp) / "strm" / "series" / "9号秘事 (2014) {tmdbid=61746}" / "Season 08"
+            strm_root.mkdir(parents=True)
+            target = "https://mv3.example/redirect?path=/organized/series/demo/E01.mkv&pickcode=probe-secret"
+            (strm_root / "9号秘事 - S08E01.strm").write_text(target, encoding="utf-8")
+
+            completed = type(
+                "CompletedProbe",
+                (),
+                {
+                    "stdout": "",
+                    "stderr": f"ffprobe failed for {target}  forbidden",
+                    "returncode": 1,
+                },
+            )()
+            with patch("series_cloud_archiver.cleanup_verify.subprocess.run", return_value=completed):
+                report = audit_strm_embedded_subtitles(
+                    [str(strm_root)],
+                    expected_episode_count=1,
+                    probe_binary="/bin/echo",
+                )
+
+        rendered = json.dumps(report, ensure_ascii=False)
+        self.assertFalse(report["ok"])
+        self.assertIn("embedded_subtitle_probe_failed", report["blockers"])
+        self.assertNotIn("probe-secret", rendered)
+        self.assertNotIn("pickcode=", rendered)
+        self.assertIn("<redacted-url>", rendered)
 
     def test_strm_verify_blocks_wrong_target_prefix(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

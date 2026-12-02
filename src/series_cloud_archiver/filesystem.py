@@ -12,6 +12,7 @@ from .models import FileSystemSeries
 class ScanTarget(NamedTuple):
     title: str
     path: Path
+    recursive: bool = True
 
 
 SEASON_DIR_PATTERN = re.compile(r"(?i)^(?:season\s*0*(?P<season>\d{1,3})|s0*(?P<s_season>\d{1,3})|第\s*0*(?P<cn_season>\d{1,3})\s*季)$")
@@ -60,18 +61,27 @@ def _season_child_dirs(series_dir: Path, exclude_names: Sequence[str]) -> List[S
     return targets
 
 
-def _root_level_videos(series_dir: Path) -> bool:
-    return any(child.is_file() and is_video_file(child) for child in series_dir.iterdir())
+def _root_level_video_files(series_dir: Path, exclude_names: Sequence[str]) -> List[Path]:
+    return [
+        child
+        for child in sorted(series_dir.iterdir(), key=lambda item: item.name.casefold())
+        if child.is_file() and not _is_excluded(child, exclude_names) and is_video_file(child)
+    ]
 
 
 def _scan_targets(series_dir: Path, exclude_names: Sequence[str]) -> List[ScanTarget]:
     season_targets = _season_child_dirs(series_dir, exclude_names)
     if not season_targets:
-        return [ScanTarget(title=series_dir.name, path=series_dir)]
-    targets = list(season_targets)
-    if _root_level_videos(series_dir):
-        targets.append(ScanTarget(title=series_dir.name, path=series_dir))
-    return targets
+        return [ScanTarget(title=series_dir.name, path=series_dir, recursive=True)]
+    root_videos = _root_level_video_files(series_dir, exclude_names)
+    if not root_videos:
+        return season_targets
+    if len(season_targets) == 1:
+        only_season = _season_number_from_dir_name(season_targets[0].path.name)
+        root_seasons = set(episode_signal([video.name for video in root_videos]).seasons)
+        if not root_seasons or root_seasons == {only_season}:
+            return [ScanTarget(title=series_dir.name, path=series_dir, recursive=True)]
+    return [*season_targets, ScanTarget(title=series_dir.name, path=series_dir, recursive=False)]
 
 
 def scan_series_roots(
@@ -94,7 +104,14 @@ def scan_series_roots(
 
         for series_dir in series_dirs:
             for target in _scan_targets(series_dir, exclude_names):
-                videos = list(_iter_video_files(target.path, max_depth=max_depth, exclude_names=exclude_names))
+                if target.recursive:
+                    videos = list(_iter_video_files(target.path, max_depth=max_depth, exclude_names=exclude_names))
+                else:
+                    videos = [
+                        child
+                        for child in sorted(target.path.iterdir(), key=lambda item: item.name.casefold())
+                        if child.is_file() and not _is_excluded(child, exclude_names) and is_video_file(child)
+                    ]
                 if not videos:
                     continue
                 total_size = 0

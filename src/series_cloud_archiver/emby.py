@@ -14,7 +14,7 @@ from .cleanup_verify import verify_strm_paths
 from .episode import episode_signal
 from .models import EmbyEvidence, FileSystemSeries
 from .path_safety import cloud_media_paths, non_strm_side_paths
-from .redaction import redact_sensitive_text
+from .redaction import redact_sensitive_data, redact_sensitive_text
 
 
 REFRESH_LIBRARY_TASK_KEY = "RefreshLibrary"
@@ -115,12 +115,109 @@ class EmbyClient:
             return []
         return list(payload.get("Items") or [])
 
+    def movie_items(self, user_id: str = "") -> List[Dict[str, object]]:
+        query = {
+            "Recursive": "true",
+            "IncludeItemTypes": "Movie",
+            "Fields": "Path,ProviderIds,MediaSources,MediaStreams,ProductionYear,PresentationUniqueKey",
+        }
+        if user_id:
+            query["UserId"] = user_id
+        payload = self._get("/emby/Items", query)
+        if not isinstance(payload, dict):
+            return []
+        return [item for item in payload.get("Items", []) if isinstance(item, dict)]
+
+    def playback_info(self, item_id: object, user_id: str) -> Dict[str, object]:
+        if not item_id or not user_id:
+            return {"ok": False, "http_status": 0, "media_sources": [], "error": "item_id_and_user_id_required"}
+        result = self._post_json(
+            f"/emby/Items/{urllib.parse.quote(str(item_id), safe='')}/PlaybackInfo",
+            {"DeviceProfile": {}},
+            {"UserId": user_id},
+        )
+        payload = result.get("response") if isinstance(result.get("response"), dict) else {}
+        sources = [item for item in payload.get("MediaSources", []) if isinstance(item, dict)]
+        return {
+            "ok": bool(result.get("ok")),
+            "http_status": int(result.get("http_status") or 0),
+            "media_sources": sources,
+        }
+
+    def playlists(self, user_id: str = "") -> List[Dict[str, object]]:
+        query = {
+            "Recursive": "true",
+            "IncludeItemTypes": "Playlist",
+            "Fields": "ProviderIds,Path",
+        }
+        if user_id:
+            query["UserId"] = user_id
+        payload = self._get("/emby/Items", query)
+        if not isinstance(payload, dict):
+            return []
+        return [item for item in payload.get("Items", []) if isinstance(item, dict)]
+
+    def playlist_items(self, playlist_id: object, user_id: str = "") -> List[Dict[str, object]]:
+        query = {"Fields": "Path,ProviderIds,MediaSources"}
+        if user_id:
+            query["UserId"] = user_id
+        payload = self._get(
+            f"/emby/Playlists/{urllib.parse.quote(str(playlist_id), safe='')}/Items",
+            query,
+        )
+        if not isinstance(payload, dict):
+            return []
+        return [item for item in payload.get("Items", []) if isinstance(item, dict)]
+
+    def merge_versions(self, item_ids: Sequence[object]) -> Dict[str, object]:
+        normalized = [str(item).strip() for item in item_ids if str(item).strip()]
+        if len(normalized) < 2 or len(set(normalized)) != len(normalized):
+            return {"ok": False, "http_status": 0, "response": {}, "error": "two_unique_item_ids_required"}
+        return self._post_empty("/emby/Videos/MergeVersions", {"Ids": ",".join(normalized)})
+
+    def create_playlist(self, name: str, item_ids: Sequence[object], user_id: str = "") -> Dict[str, object]:
+        query = {
+            "Name": str(name),
+            "Ids": ",".join(str(item) for item in item_ids if str(item)),
+            "MediaType": "Video",
+        }
+        if user_id:
+            query["UserId"] = user_id
+        return self._post_empty("/emby/Playlists", query)
+
+    def add_playlist_items(self, playlist_id: object, item_ids: Sequence[object], user_id: str = "") -> Dict[str, object]:
+        query = {"Ids": ",".join(str(item) for item in item_ids if str(item))}
+        if user_id:
+            query["UserId"] = user_id
+        return self._post_empty(
+            f"/emby/Playlists/{urllib.parse.quote(str(playlist_id), safe='')}/Items",
+            query,
+        )
+
+    def remove_playlist_items(self, playlist_id: object, entry_ids: Sequence[object], user_id: str = "") -> Dict[str, object]:
+        query = {"EntryIds": ",".join(str(item) for item in entry_ids if str(item))}
+        if user_id:
+            query["UserId"] = user_id
+        return self._delete_empty(
+            f"/emby/Playlists/{urllib.parse.quote(str(playlist_id), safe='')}/Items",
+            query,
+        )
+
+    def move_playlist_item(self, playlist_id: object, entry_id: object, new_index: int) -> Dict[str, object]:
+        return self._post_empty(
+            "/emby/Playlists/{playlist}/Items/{entry}/Move/{index}".format(
+                playlist=urllib.parse.quote(str(playlist_id), safe=""),
+                entry=urllib.parse.quote(str(entry_id), safe=""),
+                index=int(new_index),
+            )
+        )
+
     def item(self, item_id: object) -> Dict[str, object]:
         items_payload = self._get(
             "/emby/Items",
             {
                 "Ids": str(item_id),
-                "Fields": "Path,ProviderIds,RecursiveItemCount",
+                "Fields": "Path,ProviderIds,RecursiveItemCount,MediaSources,MediaStreams,ProductionYear",
             },
         )
         if isinstance(items_payload, dict):
@@ -1572,9 +1669,10 @@ def _summarize_task_wait(task_wait: Dict[str, object]) -> Dict[str, object]:
 
 def _parse_json_object(text: str) -> object:
     try:
-        return json.loads(text) if text else {}
+        parsed = json.loads(text) if text else {}
     except json.JSONDecodeError:
         return {"raw": redact_sensitive_text(text)}
+    return redact_sensitive_data(parsed)
 
 
 def _escape(value: str) -> str:

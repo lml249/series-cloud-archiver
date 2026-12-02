@@ -318,6 +318,8 @@ def _plan_cleanup_item(
         "source_roots_host": source_roots_host,
         "source_check_paths_host": source_check_paths_host,
         "destination_roots_host": destination_roots_host,
+        "required_target_prefix": required_target_prefix,
+        "forbidden_target_prefixes": list(forbidden_target_prefixes),
         "ready_for_execute": not blockers,
         "execution_blockers": sorted(set(blockers)),
         "warnings": sorted(set(warnings)),
@@ -346,11 +348,32 @@ def _execute_cleanup_item(
         "tmdbid": item.get("tmdbid", 0),
         "season": item.get("season", 0),
         "ok": False,
+        "precheck": {},
         "execute": {},
         "verify": {},
         "blockers": blockers,
     }
     if blockers:
+        return result
+
+    precheck = verify_strm_paths(
+        str(item.get("title") or ""),
+        [str(item.get("strm_root") or "")],
+        expected_episode_count=int(item.get("expected_episode_count") or 0),
+        expected_episode_min=int(item.get("expected_episode_min") or 0),
+        expected_episode_max=int(item.get("expected_episode_max") or 0),
+        required_target_prefix=str(item.get("required_target_prefix") or ""),
+        forbidden_target_prefixes=_string_list(item.get("forbidden_target_prefixes")),
+    )
+    result["precheck"] = precheck
+    if not precheck.get("ok"):
+        result["blockers"] = sorted(
+            set(
+                blockers
+                + ["current_strm_precheck_failed"]
+                + [str(blocker) for blocker in precheck.get("blockers", []) if blocker]
+            )
+        )
         return result
 
     execute_report = execute_mp_cleanup_from_preview_report(

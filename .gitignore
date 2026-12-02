@@ -12,6 +12,7 @@ secrets/
 .agents/
 
 # Runtime data, logs, and generated artifacts
+.runtime/
 data/
 logs/
 outputs/

@@ -304,10 +304,11 @@ class CloudCompleteCleanupTest(unittest.TestCase):
         }
         execute_report = {"ok": True, "blockers": [], "summary": {"success_count": 2}}
         verify_report = {"ok": True, "blockers": []}
+        precheck_report = {"ok": True, "blockers": [], "warnings": []}
 
-        with patch("series_cloud_archiver.cloud_cleanup.execute_mp_cleanup_from_preview_report", return_value=execute_report) as execute, patch(
-            "series_cloud_archiver.cloud_cleanup.verify_mp_cleanup_from_services", return_value=verify_report
-        ) as verify:
+        with patch("series_cloud_archiver.cloud_cleanup.verify_strm_paths", return_value=precheck_report), patch(
+            "series_cloud_archiver.cloud_cleanup.execute_mp_cleanup_from_preview_report", return_value=execute_report
+        ) as execute, patch("series_cloud_archiver.cloud_cleanup.verify_mp_cleanup_from_services", return_value=verify_report) as verify:
             report = execute_cloud_complete_cleanup_plan(plan, "http://mp.example", "token", qb_base_url="http://qb.example")
 
         self.assertTrue(report["ok"])
@@ -322,6 +323,39 @@ class CloudCompleteCleanupTest(unittest.TestCase):
         )
         self.assertTrue(report["results"][0]["ok"])
         self.assertIn("approved batch MoviePilot cleanup", render_cloud_complete_cleanup_execute(report, "markdown"))
+
+    def test_execute_rechecks_strm_before_moviepilot_delete(self) -> None:
+        plan = {
+            "mode": "cloud-complete-cleanup-plan",
+            "items": [
+                {
+                    "title": "沉默的荣耀",
+                    "tmdbid": 281538,
+                    "season": 1,
+                    "ready_for_execute": True,
+                    "mp_preview": ready_preview(),
+                    "expected_hash_prefix": "feedface0000",
+                    "expected_episode_count": 2,
+                    "expected_episode_min": 1,
+                    "expected_episode_max": 2,
+                    "expected_episodes": [1, 2],
+                    "strm_root": "/example-cloud/mv3/strm/series/沉默的荣耀 (2025) {tmdbid=281538}/Season 1",
+                    "required_target_prefix": "/organized/series/沉默的荣耀 (2025) {tmdbid=281538}/Season 1",
+                    "forbidden_target_prefixes": ["/series"],
+                }
+            ],
+        }
+        failed_precheck = {"ok": False, "blockers": ["strm_root_missing"], "warnings": []}
+
+        with patch("series_cloud_archiver.cloud_cleanup.verify_strm_paths", return_value=failed_precheck), patch(
+            "series_cloud_archiver.cloud_cleanup.execute_mp_cleanup_from_preview_report"
+        ) as execute:
+            report = execute_cloud_complete_cleanup_plan(plan, "http://mp.example", "token")
+
+        self.assertFalse(report["ok"])
+        self.assertEqual(execute.call_count, 0)
+        self.assertIn("current_strm_precheck_failed", report["results"][0]["blockers"])
+        self.assertIn("strm_root_missing", report["results"][0]["blockers"])
 
     def test_execute_blocks_when_any_multi_hash_qb_match_remains(self) -> None:
         plan = {
@@ -348,15 +382,16 @@ class CloudCompleteCleanupTest(unittest.TestCase):
             ],
         }
         execute_report = {"ok": True, "blockers": [], "summary": {"success_count": 2}}
+        precheck_report = {"ok": True, "blockers": [], "warnings": []}
         verify_report = {
             "ok": True,
             "blockers": [],
             "qbittorrent": {"matches": [{"hash_prefix": "beadfeed1111", "state": "stalledUP"}]},
         }
 
-        with patch("series_cloud_archiver.cloud_cleanup.execute_mp_cleanup_from_preview_report", return_value=execute_report), patch(
-            "series_cloud_archiver.cloud_cleanup.verify_mp_cleanup_from_services", return_value=verify_report
-        ):
+        with patch("series_cloud_archiver.cloud_cleanup.verify_strm_paths", return_value=precheck_report), patch(
+            "series_cloud_archiver.cloud_cleanup.execute_mp_cleanup_from_preview_report", return_value=execute_report
+        ), patch("series_cloud_archiver.cloud_cleanup.verify_mp_cleanup_from_services", return_value=verify_report):
             report = execute_cloud_complete_cleanup_plan(plan, "http://mp.example", "token", qb_base_url="http://qb.example")
 
         self.assertFalse(report["ok"])
