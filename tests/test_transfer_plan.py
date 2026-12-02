@@ -828,6 +828,46 @@ class TransferPlanTest(unittest.TestCase):
         self.assertIn("explicit_episodes_cover_expected", recommended["reasons"])
         self.assertIn("size_similar", recommended["reasons"])
 
+    def test_share_search_plan_does_not_treat_year_range_as_episode_coverage(self) -> None:
+        transfer_plan = {
+            "mode": "readonly-mv3-transfer-plan",
+            "items": [
+                {
+                    "title": "Great Show",
+                    "tmdbid": 123,
+                    "season": 1,
+                    "size_bytes": 30 * 1024**3,
+                    "expected_count": 24,
+                    "expected_episodes": [],
+                    "source_paths": ["/example/library-host/hlink/TV/Great Show"],
+                }
+            ],
+        }
+        search_reports = {
+            "Great Show": {
+                "ok": True,
+                "result_count": 1,
+                "items": [
+                    {
+                        "index": 1,
+                        "title": "Great Show 2019-2020 WEB-DL",
+                        "size": "30 GiB",
+                        "share_code_available": True,
+                    }
+                ],
+            }
+        }
+
+        plan = plan_mv3_share_search_from_transfer_plan(transfer_plan, search_reports, limit=1)
+        item = plan["items"][0]
+        candidate = item["candidates"][0]
+
+        self.assertEqual(plan["ready_items"], 0)
+        self.assertEqual(item["recommended_candidate"], {})
+        self.assertEqual(candidate["episode_numbers"], [])
+        self.assertNotIn("episode_count_covers_expected", candidate["reasons"])
+        self.assertIn("episode_coverage_unclear", candidate["blockers"])
+
     def test_share_search_plan_blocks_missing_explicit_expected_episodes(self) -> None:
         transfer_plan = {
             "mode": "readonly-mv3-transfer-plan",

@@ -1402,6 +1402,38 @@ class BatchRunnerTest(unittest.TestCase):
         self.assertIn("Batch Finalize Plan", rendered)
         self.assertIn("折腰", rendered)
 
+    def test_batch_finalize_plan_uses_offset_expected_episode_range(self) -> None:
+        batch_plan = {
+            "mode": "readonly-batch-state-plan",
+            "settings": {
+                "cloud_root": "/已整理/series",
+                "host_strm_root": "/example/host/strm",
+                "emby_strm_root": "/example/service/strm",
+            },
+            "items": [
+                {
+                    "bucket": AUTO_CLEANUP,
+                    "title": "Offset Show",
+                    "tmdbid": 123,
+                    "season": 2,
+                    "expected_episode_count": 12,
+                    "expected_episodes": list(range(13, 25)),
+                    "source_paths": ["/example/local-tv/Offset Show/Season 2"],
+                    "cloud_media_path": "/已整理/series/Offset Show {tmdbid=123}/Season 2",
+                    "strm_root": "/example/host/strm/series/Offset Show {tmdbid=123}/Season 2",
+                }
+            ],
+        }
+
+        report = build_batch_finalize_plan(batch_plan, env_file="/safe/.env")
+        commands = "\n".join(command["command"] for command in report["items"][0]["commands"])
+
+        self.assertEqual(report["finalize_ready_items"], 1)
+        self.assertIn("--expected-episode-count 12", commands)
+        self.assertIn("--expected-episode-min 13", commands)
+        self.assertIn("--expected-episode-max 24", commands)
+        self.assertNotIn("--expected-episode-min 1 ", commands)
+
     def test_batch_finalize_plan_embedded_subtitle_policy_reaches_commands(self) -> None:
         batch_plan = {
             "mode": "readonly-batch-state-plan",
@@ -1582,8 +1614,8 @@ class BatchRunnerTest(unittest.TestCase):
                     f"https://mv3.example/redirect?path={encoded}&code=placeholder",
                     encoding="utf-8",
                 )
-            source_root = "/volume" + "3/volume" + "3/TV/Westworld.S01"
-            hlink_root = "/volume" + "3/hlink/TV/Westworld.S01"
+            source_root = "/example-source/TV/Westworld.S01"
+            hlink_root = "/example-hlink/TV/Westworld.S01"
             batch_plan = {
                 "mode": "readonly-batch-state-plan",
                 "items": [
@@ -3009,8 +3041,8 @@ class BatchRunnerTest(unittest.TestCase):
 
     def test_batch_finalize_run_maps_source_path_to_hlink_root(self) -> None:
         plan = self._finalize_plan()
-        source_root = "/volume" + "3/volume" + "3/TV/天地剑心.S01"
-        hlink_root = "/volume" + "3/hlink/TV/天地剑心.S01"
+        source_root = "/example-source/TV/天地剑心.S01"
+        hlink_root = "/example-hlink/TV/天地剑心.S01"
         plan["items"][0]["source_paths"] = [source_root]
         plan["items"][0]["hlink_root"] = source_root
         with tempfile.TemporaryDirectory() as tmp:

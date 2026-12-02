@@ -1055,6 +1055,20 @@ PYTHONPATH=src python3 -m series_cloud_archiver mv3-resource-search \
 
 `mv3-resource-search` 只调用 `/api/v1/resource-search/search`，不会解析分享、转存资源、创建离线任务、生成 STRM 或操作 qB。
 
+在 **Muvyo v4（v4.2.3+ 原生引擎）** 上，请使用 `--engine`（可重复）与可选 `--drive-type`（例如 `115`、`baidupan`、`cloud189`）过滤资源，不要与旧版 MV3 3.x 的 `--channel` 混用（两者严格互斥；在 4.x 响应上误用 `--channel` 会产生 `legacy_channels_ignored_on_muvyo_v4_use_engines` 警告并在分享预览/接收阶段阻断自动选用）：
+
+```bash
+PYTHONPATH=src python3 -m series_cloud_archiver mv3-resource-search \
+  --env-file .env \
+  --keyword 楚汉传奇 \
+  --engine pansou \
+  --drive-type 115 \
+  --format markdown \
+  --output reports/mv3-resource-search-chuhan.md
+```
+
+环境变量配置支持沿用 `MV3_BASE_URL` / `MV3_API_TOKEN` / `MV3_AUTH_SCHEME`（可选 `x-api-key` 或 `bearer`，默认 `x-api-key`）；当 `MV3_BASE_URL` 与 `MV3_API_TOKEN` 均未设置时，自动整组回退读取 `MUVYO_BASE_URL` / `MUVYO_API_TOKEN` / `MUVYO_AUTH_SCHEME`（绝不跨组混用）。
+
 第二步可以只读预览某个搜索结果里的分享内容：
 
 ```bash
@@ -1464,6 +1478,84 @@ PYTHONPATH=src python3 -m series_cloud_archiver mv3-repair-wrong-root \
 
 这类报告会把错根下的 `S07`、`Season 07` 等直接季目录逐季列出，只在 STRM 指向正确标题根、正确季目录存在、集数/文件 id 检查通过时，才给出可审批的移动或删除动作。
 
+## MCU 无限传奇电影入库
+
+电影流程固定使用 MCU“无限传奇”23 部院线电影清单，并按上映顺序保存 TMDB 身份。新版本只接受 2160p Blu-ray/UHD Remux 或 x265 Encode 的 MKV/MP4；ISO、WEB、1080p、样片、多正片和身份不明资源会被阻断。发布组标签只作为候选排序线索，不能替代 302 媒体流探测确认内封中文字幕。
+
+先从云端盘点报告生成只读审计和单片候选计划：
+
+```bash
+PYTHONPATH=src python3 -m series_cloud_archiver mcu-movie-audit \
+  --cloud-report reports/marvel-cloud-comparison.html \
+  --format json \
+  --output reports/mcu-movie-audit.json
+
+PYTHONPATH=src python3 -m series_cloud_archiver mcu-movie-candidate-plan \
+  --audit-report reports/mcu-movie-audit.json \
+  --order 1 \
+  --format json \
+  --output reports/mcu-movie-01-candidate-plan.json
+```
+
+`mcu-movie-ingest-run` 默认 dry-run，并把分享接收和整理分开审批。`--approve-receive` 会自动绑定本次预览选中的精确资源标题（或使用显式 `--expected-resource-title`，同名多条分享歧义时阻断），只允许把选中的单个正片接收到隔离的 `/未整理/MCU/<序号-片名-年份>`；`--approve-organize` 只有在 `required` 字幕策略确认视频内封中文轨后，才允许整理到 `/已整理/movie` 并生成 `/strm/movie` 下的唯一 STRM。探测失败或只有外挂字幕时会停止，staging 资源不会自动删除。
+
+```bash
+PYTHONPATH=src python3 -m series_cloud_archiver mcu-movie-ingest-run \
+  --env-file .env \
+  --plan reports/mcu-movie-01-candidate-plan.json \
+  --selection-index 1 \
+  --browse-index 1 \
+  --probe-bin /example/app/ffprobe-moviepilot \
+  --approve-receive \
+  --format json \
+  --output reports/mcu-movie-01-receive.json
+
+PYTHONPATH=src python3 -m series_cloud_archiver mcu-movie-ingest-run \
+  --env-file .env \
+  --plan reports/mcu-movie-01-candidate-plan.json \
+  --probe-bin /example/app/ffprobe-moviepilot \
+  --resume-staging \
+  --approve-organize \
+  --format json \
+  --output reports/mcu-movie-01-organize.json
+```
+
+整理后用电影专用命令复核唯一 STRM、规范年份/TMDB 根目录和叶子文件身份。报告不会保存 302 URL 或 pickcode：
+
+```bash
+PYTHONPATH=src python3 -m series_cloud_archiver mcu-movie-strm-verify \
+  --order 1 \
+  --strm-root "/example/host/mv3/strm/movie/电影名 (年份) {tmdbid=123}" \
+  --format json \
+  --output reports/mcu-movie-01-strm-verify.json
+```
+
+已有电影需要保留原文件时，可以先 dry-run 检查两个 Emby 条目，再显式批准多版本合并。`existing-item-id` 必须在前，STRM 条目在后；验证要求用户视角只有一个电影海报，`PlaybackInfo` 至少返回两个媒体源：
+
+```bash
+PYTHONPATH=src python3 -m series_cloud_archiver emby-mcu-movie-merge-versions \
+  --env-file .env \
+  --tmdb-id 123 \
+  --user-id EMBY_USER_ID \
+  --existing-item-id EXISTING_ITEM_ID \
+  --strm-item-id STRM_ITEM_ID \
+  --approve-merge \
+  --format json \
+  --output reports/mcu-movie-merge.json
+```
+
+播放列表命令只管理固定名称 `漫威电影宇宙：无限传奇（上映顺序）`，不会创建 BoxSet。只传已经完整验证的 TMDB ID；默认先输出 dry-run，确认解析为 23 个规范电影条目后再加 `--approve-sync`。重复执行会增量补齐并恢复 1–23 的上映顺序：
+
+```bash
+PYTHONPATH=src python3 -m series_cloud_archiver emby-mcu-playlist-sync \
+  --env-file .env \
+  --user-id EMBY_USER_ID \
+  --verified-tmdb-id 123 \
+  --verified-tmdb-id 456 \
+  --format json \
+  --output reports/mcu-playlist-dry-run.json
+```
+
 ## MV3 只读探针
 
 正式接入 MV3 转存前，先确认 MV3 的地址、鉴权方式和可用接口：
@@ -1475,11 +1567,11 @@ PYTHONPATH=src python3 -m series_cloud_archiver mv3-check \
   --output reports/mv3-check.md
 ```
 
-`mv3-check` 只会访问少量 GET 路径，例如 `/openapi.json` 和 `/api/v1/openapi.json`。它不会调用转存、保存、移动、重命名、生成 STRM 或删除接口；如果 `.env` 中还没有 `MV3_BASE_URL`，报告会直接标记为未配置。
+`mv3-check` 只会访问少量只读 GET 路径（优先探测 `/api/v1/system/health` 与 `/api/v1/system/info`，并兼容 `/openapi.json`、`/api/v1/openapi.json`），在报告中输出 `server_version`、`server_engine` 与 `api_discovery_mode`（`openapi` / `native_v4` / `unknown`）。它不会调用转存、保存、移动、重命名、生成 STRM 或删除接口；如果 `.env` 中还没有 `MV3_BASE_URL`（或 `MUVYO_BASE_URL`），报告会直接标记为未配置。
 
 ## MV3 能力报告
 
-确认 API key 可用之后，可以让编排器读取 MV3 的 OpenAPI，并把接口按风险分组：
+确认 API key 可用之后，可以让编排器读取 MV3 的 OpenAPI，并把接口按风险分组；若目标为已移除 OpenAPI 的 **Muvyo v4**，则自动降级为只读原生能力探测（依次 GET `/api/v1/system/health`、`/api/v1/system/info`、`/api/v1/cloud-drive/instances`、`/api/v1/share-transfer/drives`、`/api/v1/resource-search/search-modes`、`/api/v1/strm/config`，保留真实 HTTP 401/403 鉴权状态，不凭空推测 POST schema）：
 
 ```bash
 PYTHONPATH=src python3 -m series_cloud_archiver mv3-capabilities \
@@ -1512,7 +1604,10 @@ PYTHONPATH=src python3 -m series_cloud_archiver mv3-instances \
 
 `mv3-instances` 只调用 GET 接口。默认读取：
 
+- `/api/v1/system/health`
 - `/api/v1/cloud-drive/instances`
+- `/api/v1/share-transfer/drives`
+- `/api/v1/resource-search/search-modes`
 - `/api/v1/media-transfer/instances`
 - `/api/v1/media-transfer/libraries`
 - `/api/v1/media-transfer/status`

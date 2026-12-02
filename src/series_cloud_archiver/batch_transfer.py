@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from dataclasses import dataclass
@@ -16,6 +17,39 @@ from .mv3 import (
 
 
 TransferFunc = Callable[..., Dict[str, object]]
+
+
+def _mv3_auth_scheme(config: object) -> str:
+    return _config_value(config, "mv3_auth_scheme") or "x-api-key"
+
+
+def _accepts_kwarg(func: Callable[..., object], name: str) -> bool:
+    try:
+        sig = inspect.signature(func)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == name:
+            return True
+    return False
+
+
+def _call_with_optional_kwargs(
+    func: TransferFunc,
+    *args: object,
+    optional_kwargs: Optional[Dict[str, object]] = None,
+    **kwargs: object,
+) -> Dict[str, object]:
+    merged = dict(kwargs)
+    for key, value in (optional_kwargs or {}).items():
+        if _accepts_kwarg(func, key):
+            merged[key] = value
+        elif key == "auth_scheme" and value != "x-api-key":
+            merged[key] = value
+        elif key in {"engines", "drive_type", "expected_resource_title"} and value:
+            # only pass when accepted by signature; real receive_mv3_share always accepts them
+            pass
+    return func(*args, **merged)
 
 
 @dataclass
@@ -249,11 +283,14 @@ def _run_transfer_item(
         return row
 
     ensure_path = getattr(actions, "ensure_path", None)
+    auth_scheme = _mv3_auth_scheme(config)
     if ensure_path:
-        staging_target_ensure_report = ensure_path(
+        staging_target_ensure_report = _call_with_optional_kwargs(
+            ensure_path,
             _config_value(config, "mv3_base_url"),
             _config_value(config, "mv3_token"),
             target_path,
+            optional_kwargs={"auth_scheme": auth_scheme},
             storage=storage,
             timeout=timeout,
         )
@@ -266,10 +303,21 @@ def _run_transfer_item(
             row["blockers"] = _report_blockers(staging_target_ensure_report) or ["staging_target_ensure_failed"]
             return row
 
-    receive_report = actions.receive_share(
+    receive_engines = _string_list(item.get("engines"))
+    receive_channels = [] if receive_engines else _string_list(item.get("channels"))
+    receive_drive_type = str(item.get("drive_type") or "").strip()
+    expected_resource_title = str(item.get("expected_resource_title") or "").strip()
+    receive_report = _call_with_optional_kwargs(
+        actions.receive_share,
         _config_value(config, "mv3_base_url"),
         _config_value(config, "mv3_token"),
         str(item.get("keyword") or ""),
+        optional_kwargs={
+            "expected_resource_title": expected_resource_title,
+            "engines": receive_engines,
+            "drive_type": receive_drive_type,
+            "auth_scheme": auth_scheme,
+        },
         selection_index=int(item.get("selection_index") or 1),
         browse_index=int(item.get("browse_index") or 1),
         browse_cid=str(item.get("browse_cid") or ""),
@@ -279,7 +327,7 @@ def _run_transfer_item(
         expected_episode_count=expected_count,
         expected_episode_min=expected_min,
         expected_episode_max=expected_max,
-        channels=_string_list(item.get("channels")),
+        channels=receive_channels,
         expected_title_contains=str(item.get("expected_title_contains") or title),
         target_path=target_path,
         storage=storage,
@@ -334,9 +382,11 @@ def _run_transfer_item(
         row["embedded_subtitles_required"] = False
         row["warnings"] = sorted(set(_string_list(row.get("warnings")) + ["embedded_subtitle_gate_disabled"]))
     else:
-        embedded_subtitle_report = actions.audit_embedded_subtitles(
+        embedded_subtitle_report = _call_with_optional_kwargs(
+            actions.audit_embedded_subtitles,
             _config_value(config, "mv3_base_url"),
             _config_value(config, "mv3_token"),
+            optional_kwargs={"auth_scheme": auth_scheme},
             path=str(browse_report.get("path") or ""),
             folder_id=str(browse_report.get("folder_id") or ""),
             title=title,
@@ -366,10 +416,12 @@ def _run_transfer_item(
         row["blockers"] = ["transfer_approval_required"]
         return row
 
-    organize_report = actions.organize_transfer(
+    organize_report = _call_with_optional_kwargs(
+        actions.organize_transfer,
         _config_value(config, "mv3_base_url"),
         _config_value(config, "mv3_token"),
         browse_report,
+        optional_kwargs={"auth_scheme": auth_scheme},
         target_dir=organize_target_dir,
         strm_dir=strm_dir,
         tmdb_id=tmdbid,
@@ -510,9 +562,11 @@ def _browse_expected_staging_preflight(
         expected_path = _expected_staging_path_from_receive_item(item, target_path)
     if not expected_path:
         return _synthetic_cloud_browse_report(target_path.rstrip("/") or "/", ["expected_staging_path_unresolved"])
-    report = actions.browse_cloud(
+    report = _call_with_optional_kwargs(
+        actions.browse_cloud,
         _config_value(config, "mv3_base_url"),
         _config_value(config, "mv3_token"),
+        optional_kwargs={"auth_scheme": _mv3_auth_scheme(config)},
         path=expected_path,
         storage=storage,
         limit=1150,
@@ -600,9 +654,11 @@ def _browse_received_folder(
     timeout: int,
 ) -> tuple[Dict[str, object], List[Dict[str, object]]]:
     direct_path = _received_browse_path(target_path, title, receive_report)
-    direct_report = actions.browse_cloud(
+    direct_report = _call_with_optional_kwargs(
+        actions.browse_cloud,
         _config_value(config, "mv3_base_url"),
         _config_value(config, "mv3_token"),
+        optional_kwargs={"auth_scheme": _mv3_auth_scheme(config)},
         path=direct_path,
         storage=storage,
         limit=1150,
@@ -612,9 +668,11 @@ def _browse_received_folder(
         return direct_report, []
 
     root_path = target_path.rstrip("/") or "/"
-    root_report = actions.browse_cloud(
+    root_report = _call_with_optional_kwargs(
+        actions.browse_cloud,
         _config_value(config, "mv3_base_url"),
         _config_value(config, "mv3_token"),
+        optional_kwargs={"auth_scheme": _mv3_auth_scheme(config)},
         path=root_path,
         storage=storage,
         limit=1150,
@@ -635,9 +693,11 @@ def _browse_received_folder(
         return missing_id_report, resolution_reports
 
     resolved_path = f"{root_path}/{folder_name}" if folder_name else direct_path
-    resolved_report = actions.browse_cloud(
+    resolved_report = _call_with_optional_kwargs(
+        actions.browse_cloud,
         _config_value(config, "mv3_base_url"),
         _config_value(config, "mv3_token"),
+        optional_kwargs={"auth_scheme": _mv3_auth_scheme(config)},
         folder_id=folder_id,
         storage=storage,
         limit=1150,
@@ -674,9 +734,11 @@ def _browse_received_staging_after_organize(
     folder_id = str(resolution.get("folder_id") or "")
     folder_name = str(resolution.get("folder_name") or "").strip()
     if not folder_id and not folder_name:
-        report = actions.browse_cloud(
+        report = _call_with_optional_kwargs(
+            actions.browse_cloud,
             _config_value(config, "mv3_base_url"),
             _config_value(config, "mv3_token"),
+            optional_kwargs={"auth_scheme": _mv3_auth_scheme(config)},
             path=str(received_browse_report.get("path") or _received_browse_path(target_path, title, receive_report)),
             storage=storage,
             limit=1150,
@@ -684,9 +746,11 @@ def _browse_received_staging_after_organize(
         )
         return report, []
 
-    root_report = actions.browse_cloud(
+    root_report = _call_with_optional_kwargs(
+        actions.browse_cloud,
         _config_value(config, "mv3_base_url"),
         _config_value(config, "mv3_token"),
+        optional_kwargs={"auth_scheme": _mv3_auth_scheme(config)},
         path=root_path,
         storage=storage,
         limit=1150,
@@ -706,9 +770,11 @@ def _browse_received_staging_after_organize(
             ["received_folder_id_missing"],
         ), [root_report]
 
-    report = actions.browse_cloud(
+    report = _call_with_optional_kwargs(
+        actions.browse_cloud,
         _config_value(config, "mv3_base_url"),
         _config_value(config, "mv3_token"),
+        optional_kwargs={"auth_scheme": _mv3_auth_scheme(config)},
         folder_id=matched_folder_id,
         storage=storage,
         limit=1150,
@@ -796,9 +862,11 @@ def _browse_organized_season(
         if path in seen:
             continue
         seen.add(path)
-        report = actions.browse_cloud(
+        report = _call_with_optional_kwargs(
+            actions.browse_cloud,
             _config_value(config, "mv3_base_url"),
             _config_value(config, "mv3_token"),
+            optional_kwargs={"auth_scheme": _mv3_auth_scheme(config)},
             path=path,
             storage=storage,
             limit=1150,
@@ -809,9 +877,11 @@ def _browse_organized_season(
         reports.append(report)
 
     root_path = f"{organize_target_dir.rstrip('/')}/series"
-    root_report = actions.browse_cloud(
+    root_report = _call_with_optional_kwargs(
+        actions.browse_cloud,
         _config_value(config, "mv3_base_url"),
         _config_value(config, "mv3_token"),
+        optional_kwargs={"auth_scheme": _mv3_auth_scheme(config)},
         path=root_path,
         storage=storage,
         limit=1150,
@@ -820,9 +890,11 @@ def _browse_organized_season(
     reports.append(root_report)
     title_path = _organized_title_path_from_root(root_report, root_path, tmdbid, title)
     if title_path:
-        report = actions.browse_cloud(
+        report = _call_with_optional_kwargs(
+            actions.browse_cloud,
             _config_value(config, "mv3_base_url"),
             _config_value(config, "mv3_token"),
+            optional_kwargs={"auth_scheme": _mv3_auth_scheme(config)},
             path=f"{title_path}/Season {season}",
             storage=storage,
             limit=1150,

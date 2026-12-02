@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from collections import Counter
@@ -81,6 +82,8 @@ def run_batch_pipeline(
     share_search_offset: int = 0,
     share_search_max_candidates: int = 5,
     share_search_channels: Optional[Sequence[str]] = None,
+    share_search_engines: Optional[Sequence[str]] = None,
+    share_search_drive_type: str = "",
     share_search_timeout: int = 60,
     execute_preview: bool = False,
     preview_limit: int = 10,
@@ -130,6 +133,11 @@ def run_batch_pipeline(
     """
 
     actions = actions or BatchPipelineActions()
+    clean_share_channels = [str(item).strip() for item in (share_search_channels or []) if str(item).strip()]
+    clean_share_engines = [str(item).strip() for item in (share_search_engines or []) if str(item).strip()]
+    if clean_share_channels and clean_share_engines:
+        raise ValueError("search_channel_and_engine_mutually_exclusive")
+    mv3_auth_scheme = str(getattr(config, "mv3_auth_scheme", "") or "x-api-key")
     pipeline_dir = _pipeline_dir(output_dir, run_id)
     pipeline_dir.mkdir(parents=True, exist_ok=True)
 
@@ -186,8 +194,11 @@ def run_batch_pipeline(
             limit=share_search_limit,
             offset=share_search_offset,
             max_candidates=share_search_max_candidates,
-            channels=list(share_search_channels or []),
+            channels=clean_share_channels,
+            engines=clean_share_engines,
+            drive_type=share_search_drive_type,
             timeout=share_search_timeout,
+            auth_scheme=mv3_auth_scheme,
             checkpoint_path=pipeline_dir / "04-share-search.checkpoint.json",
             search_func=actions.share_search,
         )
@@ -197,6 +208,9 @@ def run_batch_pipeline(
             limit=share_search_limit,
             max_candidates=share_search_max_candidates,
             offset=share_search_offset,
+            storage=preview_storage,
+            drive_type=share_search_drive_type,
+            engines=clean_share_engines,
         )
         generated_share_search_plans.append(share_search_plan)
         phases.append(_write_phase(pipeline_dir, "04-share-search", share_search_plan))
@@ -242,9 +256,12 @@ def run_batch_pipeline(
             execute_preview=execute_preview,
             base_url=getattr(config, "mv3_base_url", "") if execute_preview else "",
             token=getattr(config, "mv3_token", "") if execute_preview else "",
-            channels=share_search_channels,
+            channels=clean_share_channels,
+            engines=clean_share_engines,
+            drive_type=share_search_drive_type,
             storage=preview_storage,
             timeout=preview_timeout,
+            auth_scheme=mv3_auth_scheme,
             preview_output_dir=str(preview_dir) if execute_preview else "",
             max_nested_depth=max_nested_depth,
             max_preview_size_delta=max_auto_size_delta,
@@ -477,6 +494,42 @@ def render_batch_pipeline_report(report: JsonDict, output_format: str) -> str:
     return "\n".join(lines)
 
 
+def _accepts_kwarg(func: Callable[..., object], name: str) -> bool:
+    try:
+        sig = inspect.signature(func)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == name:
+            return True
+    return False
+
+
+def _invoke_share_search(
+    search_func: Callable[..., JsonDict],
+    base_url: str,
+    token: str,
+    keyword: str,
+    *,
+    channels: Sequence[str],
+    engines: Sequence[str],
+    drive_type: str,
+    timeout: int,
+    auth_scheme: str,
+) -> JsonDict:
+    kwargs: Dict[str, object] = {
+        "channels": list(channels),
+        "timeout": timeout,
+    }
+    if engines or _accepts_kwarg(search_func, "engines"):
+        kwargs["engines"] = list(engines)
+    if drive_type or _accepts_kwarg(search_func, "drive_type"):
+        kwargs["drive_type"] = drive_type
+    if auth_scheme != "x-api-key" or _accepts_kwarg(search_func, "auth_scheme"):
+        kwargs["auth_scheme"] = auth_scheme
+    return search_func(base_url, token, keyword, **kwargs)
+
+
 def _run_share_search_reports(
     transfer_plan: JsonDict,
     base_url: str,
@@ -486,7 +539,10 @@ def _run_share_search_reports(
     offset: int,
     max_candidates: int,
     channels: Sequence[str],
+    engines: Sequence[str] = (),
+    drive_type: str = "",
     timeout: int,
+    auth_scheme: str = "x-api-key",
     checkpoint_path: Optional[Path] = None,
     search_func: Callable[..., JsonDict],
 ) -> Dict[str, JsonDict]:
@@ -517,7 +573,10 @@ def _run_share_search_reports(
             token,
             _share_search_keywords(item),
             channels=channels,
+            engines=engines,
+            drive_type=drive_type,
             timeout=timeout,
+            auth_scheme=auth_scheme,
             search_func=search_func,
         )
         if checkpoint_path:
@@ -573,7 +632,10 @@ def _combined_share_search(
     keywords: Sequence[str],
     *,
     channels: Sequence[str],
+    engines: Sequence[str] = (),
+    drive_type: str = "",
     timeout: int,
+    auth_scheme: str = "x-api-key",
     search_func: Callable[..., JsonDict],
 ) -> JsonDict:
     keyword_reports: List[JsonDict] = []
@@ -583,26 +645,86 @@ def _combined_share_search(
         clean_keyword = str(keyword or "").strip()
         if not clean_keyword:
             continue
-        report = search_func(base_url, token, clean_keyword, channels=list(channels), timeout=timeout)
-        keyword_reports.append(_keyword_search_summary(clean_keyword, report, list(channels), fallback=False, fallback_reason=""))
-        _merge_search_items(merged_items, seen, report, clean_keyword)
-        if _should_retry_with_fallback(report, channels):
+        report = _invoke_share_search(
+            search_func,
+            base_url,
+            token,
+            clean_keyword,
+            channels=channels,
+            engines=engines,
+            drive_type=drive_type,
+            timeout=timeout,
+            auth_scheme=auth_scheme,
+        )
+        keyword_reports.append(
+            _keyword_search_summary(
+                clean_keyword,
+                report,
+                list(channels),
+                engines=list(engines),
+                drive_type=drive_type,
+                fallback=False,
+                fallback_reason="",
+            )
+        )
+        _merge_search_items(
+            merged_items,
+            seen,
+            report,
+            clean_keyword,
+            effective_channels=list(channels),
+            effective_engines=list(engines),
+        )
+        if _should_retry_with_fallback(report, channels, engines):
             for fallback_channel in DEFAULT_SHARE_SEARCH_FALLBACK_CHANNELS:
                 fallback_channels = [fallback_channel]
-                fallback_report = search_func(base_url, token, clean_keyword, channels=fallback_channels, timeout=timeout)
+                fallback_report = _invoke_share_search(
+                    search_func,
+                    base_url,
+                    token,
+                    clean_keyword,
+                    channels=fallback_channels,
+                    engines=[],
+                    drive_type=drive_type,
+                    timeout=timeout,
+                    auth_scheme=auth_scheme,
+                )
                 keyword_reports.append(
                     _keyword_search_summary(
                         clean_keyword,
                         fallback_report,
                         fallback_channels,
+                        engines=[],
+                        drive_type=drive_type,
                         fallback=True,
                         fallback_reason="initial_search_timeout",
                     )
                 )
-                _merge_search_items(merged_items, seen, fallback_report, clean_keyword)
+                _merge_search_items(
+                    merged_items,
+                    seen,
+                    fallback_report,
+                    clean_keyword,
+                    effective_channels=fallback_channels,
+                    effective_engines=[],
+                )
+    effective_report_channels = list(channels)
+    if not effective_report_channels and not engines:
+        fallback_used = [
+            ch
+            for kr in keyword_reports
+            if kr.get("ok") and kr.get("fallback")
+            for ch in (kr.get("channels") if isinstance(kr.get("channels"), list) else [])
+            if str(ch)
+        ]
+        if fallback_used and not any(kr.get("ok") and not kr.get("fallback") for kr in keyword_reports):
+            effective_report_channels = list(dict.fromkeys(str(ch) for ch in fallback_used))
     return {
         "ok": any(report.get("ok") for report in keyword_reports),
         "result_count": len(merged_items),
+        "channels": effective_report_channels,
+        "engines": list(engines),
+        "drive_type": drive_type,
         "items": merged_items,
         "keywords": [str(report["keyword"]) for report in keyword_reports],
         "keyword_reports": keyword_reports,
@@ -615,6 +737,8 @@ def _keyword_search_summary(
     report: JsonDict,
     channels: Sequence[str],
     *,
+    engines: Sequence[str] = (),
+    drive_type: str = "",
     fallback: bool,
     fallback_reason: str,
 ) -> JsonDict:
@@ -624,6 +748,8 @@ def _keyword_search_summary(
         "result_count": int(report.get("result_count") or 0),
         "status": int(report.get("status") or 0),
         "channels": [str(channel) for channel in channels if str(channel)],
+        "engines": [str(engine) for engine in engines if str(engine)],
+        "drive_type": drive_type,
         "fallback": fallback,
         "fallback_reason": fallback_reason,
         "error_type": str(report.get("error_type") or ""),
@@ -637,6 +763,9 @@ def _merge_search_items(
     seen: set[tuple[str, str, str]],
     report: JsonDict,
     keyword: str,
+    *,
+    effective_channels: Sequence[str] = (),
+    effective_engines: Sequence[str] = (),
 ) -> None:
     for row in report.get("items", []) if isinstance(report.get("items"), list) else []:
         if not isinstance(row, dict):
@@ -647,11 +776,19 @@ def _merge_search_items(
         seen.add(key)
         merged = dict(row)
         merged["search_keyword"] = keyword
+        if effective_engines:
+            merged["engines"] = [str(item) for item in effective_engines if str(item)]
+        elif effective_channels:
+            merged["search_channels"] = [str(item) for item in effective_channels if str(item)]
         merged_items.append(merged)
 
 
-def _should_retry_with_fallback(report: JsonDict, channels: Sequence[str]) -> bool:
-    if channels or bool(report.get("ok")):
+def _should_retry_with_fallback(
+    report: JsonDict,
+    channels: Sequence[str],
+    engines: Sequence[str] = (),
+) -> bool:
+    if channels or engines or bool(report.get("ok")) or bool(report.get("is_v4_response")):
         return False
     return str(report.get("error_type") or "") == "TimeoutError"
 

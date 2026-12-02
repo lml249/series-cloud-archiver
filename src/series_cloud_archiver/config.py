@@ -49,6 +49,7 @@ class ScanConfig:
     mp_token: str = ""
     mv3_base_url: str = ""
     mv3_token: str = ""
+    mv3_auth_scheme: str = "x-api-key"
     manual_completion_file: str = ""
     identity_file: str = ""
     strm_roots: List[str] = field(default_factory=list)
@@ -74,10 +75,27 @@ class ScanConfig:
         ]
     )
 
+    def __post_init__(self) -> None:
+        if self.mv3_auth_scheme not in {"x-api-key", "bearer"}:
+            raise ValueError(f"unsupported MV3 authentication scheme: {self.mv3_auth_scheme}")
+
+
+def _resolve_mv3_env_group(values: Dict[str, str]) -> tuple[str, str, str]:
+    mv3_base_url = _get(values, "MV3_BASE_URL").strip()
+    mv3_token = _get(values, "MV3_API_TOKEN").strip()
+    if mv3_base_url or mv3_token:
+        mv3_auth_scheme = _get(values, "MV3_AUTH_SCHEME").strip() or "x-api-key"
+        return mv3_base_url, mv3_token, mv3_auth_scheme
+    muvyo_base_url = _get(values, "MUVYO_BASE_URL").strip()
+    muvyo_token = _get(values, "MUVYO_API_TOKEN").strip()
+    muvyo_auth_scheme = _get(values, "MUVYO_AUTH_SCHEME").strip() or "x-api-key"
+    return muvyo_base_url, muvyo_token, muvyo_auth_scheme
+
 
 def config_from_env(env_file: Optional[str], media_roots: Iterable[str]) -> ScanConfig:
     values = load_env_file(env_file)
     roots = list(media_roots) or _split_csv(_get(values, "ARCHIVER_MEDIA_ROOTS"))
+    mv3_base_url, mv3_token, mv3_auth_scheme = _resolve_mv3_env_group(values)
     return ScanConfig(
         media_roots=roots,
         output_format=_get(values, "ARCHIVER_OUTPUT_FORMAT", "markdown"),
@@ -90,8 +108,9 @@ def config_from_env(env_file: Optional[str], media_roots: Iterable[str]) -> Scan
         qb_pass=_get(values, "QB_PASSWORD"),
         mp_base_url=_get(values, "MP_BASE_URL"),
         mp_token=_get(values, "MP_API_TOKEN"),
-        mv3_base_url=_get(values, "MV3_BASE_URL"),
-        mv3_token=_get(values, "MV3_API_TOKEN"),
+        mv3_base_url=mv3_base_url,
+        mv3_token=mv3_token,
+        mv3_auth_scheme=mv3_auth_scheme,
         manual_completion_file=_get(values, "ARCHIVER_MANUAL_COMPLETION_FILE"),
         identity_file=_get(values, "ARCHIVER_IDENTITY_FILE"),
         strm_roots=_split_csv(_get(values, "ARCHIVER_STRM_ROOTS")),

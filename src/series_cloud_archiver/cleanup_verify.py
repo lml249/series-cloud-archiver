@@ -13,6 +13,7 @@ from .episode import episode_signal
 from .moviepilot import MPTransferHistoryRecord, MoviePilotClient, transfer_record_season_numbers
 from .path_safety import cloud_media_paths, non_strm_side_paths
 from .qbittorrent import fetch_qb_torrents
+from .redaction import redact_sensitive_text
 
 STRM_RELOCATE_BLOCKED_VIDEO_EXTENSIONS = {
     ".3gp",
@@ -1500,8 +1501,8 @@ def _strm_target_row(path: Path, required_target_prefix: str, forbidden_target_p
     forbidden_target = any(normalized_target.startswith(item) for item in normalized_forbidden)
     return {
         "file": str(path),
-        "target": target,
-        "resolved_target": resolved_target,
+        "target": "<redacted-url>" if _is_http_url(target) else redact_sensitive_text(_strip_strm_query_params(target)),
+        "resolved_target": "<redacted-url>" if _is_http_url(resolved_target) else resolved_target,
         "target_prefix_mismatch": target_prefix_mismatch,
         "forbidden_target": forbidden_target,
     }
@@ -1974,8 +1975,9 @@ def _positive_int(value: object) -> int:
 
 
 def _compact_probe_error(value: str) -> str:
-    text = re.sub(r"https?://\\S+", "<redacted-url>", str(value or ""))
-    text = re.sub(r"\\s+", " ", text).strip()
+    text = redact_sensitive_text(str(value or ""))
+    text = re.sub(r"https?://\S+", "<redacted-url>", text)
+    text = re.sub(r"\s+", " ", text).strip()
     return text[:240]
 
 
@@ -2165,14 +2167,39 @@ def _letter_count(value: str) -> int:
     return sum(1 for char in str(value or "") if char.isalpha() or "\u4e00" <= char <= "\u9fff")
 
 
+def _strip_strm_query_params(value: str) -> str:
+    candidate = str(value or "").split("?", 1)[0]
+    candidate = re.split(
+        r"&(?:pickcode|pick_code|storage|sign|token|cookie|password|pwd|auth)=",
+        candidate,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+    return urllib.parse.unquote(candidate)
+
+
 def _strm_target_path(target: str) -> str:
-    parsed = urllib.parse.urlparse(target)
+    text = str(target or "").strip()
+    if not text:
+        return ""
+    parsed = urllib.parse.urlparse(text)
     if parsed.query:
         query = urllib.parse.parse_qs(parsed.query)
         path_values = query.get("path") or query.get("file") or query.get("target")
         if path_values:
-            return urllib.parse.unquote(path_values[0])
-    return target
+            return _strip_strm_query_params(str(path_values[0]))
+    if not _is_http_url(text):
+        return _strip_strm_query_params(text)
+    return text
+
+
+def resolve_strm_target_path(target: str) -> str:
+    """Return the media path encoded by a STRM target without exposing URL credentials."""
+    return _strm_target_path(target)
+
+
+def _is_http_url(value: str) -> bool:
+    return urllib.parse.urlparse(str(value or "")).scheme.lower() in {"http", "https"}
 
 
 def _normalize_target(value: str) -> str:

@@ -1211,9 +1211,15 @@ class CloudHlinkCleanupTest(unittest.TestCase):
                     shutil.rmtree(source_root)
                     return {"http_status": 200, "ok": True, "response": ""}
 
-            with patch("series_cloud_archiver.hlink_cleanup.QBClient", FakeClient), patch(
-                "series_cloud_archiver.hlink_cleanup.fetch_qb_evidence", return_value=[]
-            ):
+            current_precheck = {
+                "ready_for_execute": True,
+                "blockers": [],
+                "cloud_media": {"skipped": True},
+                "qbittorrent": {"hashes": ["feedface00001234567890"]},
+            }
+            with patch("series_cloud_archiver.hlink_cleanup.preview_cloud_hlink_cleanup", return_value=current_precheck), patch(
+                "series_cloud_archiver.hlink_cleanup.QBClient", FakeClient
+            ), patch("series_cloud_archiver.hlink_cleanup.fetch_qb_evidence", return_value=[]):
                 report = execute_cloud_hlink_cleanup(preview, "http://qb.example")
 
             self.assertTrue(report["ok"])
@@ -1253,9 +1259,15 @@ class CloudHlinkCleanupTest(unittest.TestCase):
                 def delete_torrents(self, hashes, delete_files=True):
                     return {"http_status": 200, "ok": True, "response": ""}
 
-            with patch("series_cloud_archiver.hlink_cleanup.QBClient", FakeClient), patch(
-                "series_cloud_archiver.hlink_cleanup.fetch_qb_evidence", return_value=[]
-            ):
+            current_precheck = {
+                "ready_for_execute": True,
+                "blockers": [],
+                "cloud_media": {"skipped": True},
+                "qbittorrent": {"hashes": ["feedface00001234567890"]},
+            }
+            with patch("series_cloud_archiver.hlink_cleanup.preview_cloud_hlink_cleanup", return_value=current_precheck), patch(
+                "series_cloud_archiver.hlink_cleanup.QBClient", FakeClient
+            ), patch("series_cloud_archiver.hlink_cleanup.fetch_qb_evidence", return_value=[]):
                 report = execute_cloud_hlink_cleanup(preview, "http://qb.example")
 
             self.assertFalse(report["ok"])
@@ -1295,15 +1307,76 @@ class CloudHlinkCleanupTest(unittest.TestCase):
                 def delete_torrents(self, hashes, delete_files=True):
                     return {"http_status": 200, "ok": True, "response": ""}
 
-            with patch("series_cloud_archiver.hlink_cleanup.QBClient", FakeClient), patch(
-                "series_cloud_archiver.hlink_cleanup.fetch_qb_evidence", return_value=[]
-            ):
+            current_precheck = {
+                "ready_for_execute": True,
+                "blockers": [],
+                "cloud_media": {"skipped": True},
+                "qbittorrent": {"hashes": ["feedface00001234567890"]},
+            }
+            with patch("series_cloud_archiver.hlink_cleanup.preview_cloud_hlink_cleanup", return_value=current_precheck), patch(
+                "series_cloud_archiver.hlink_cleanup.QBClient", FakeClient
+            ), patch("series_cloud_archiver.hlink_cleanup.fetch_qb_evidence", return_value=[]):
                 report = execute_cloud_hlink_cleanup(preview, "http://qb.example")
 
             self.assertFalse(report["ok"])
             self.assertIn("source_root_still_contains_video_files", report["blockers"])
             self.assertFalse(hlink_root.exists())
             self.assertTrue(source_file.exists())
+
+    def test_execute_rechecks_current_state_before_qb_delete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            source_root = tmp_path / "qb" / "TV" / "Show"
+            write(source_root / "Show S01E01.mkv")
+            hlink_root = tmp_path / "hlink" / "TV" / "Show"
+            write(hlink_root / "Show S01E01.mkv")
+            strm_root = tmp_path / "strm" / "Show" / "Season 01"
+            write(strm_root / "Show S01E01.strm")
+            preview = {
+                "mode": "cloud-hlink-cleanup-preview",
+                "title": "Show",
+                "ready_for_execute": True,
+                "blockers": [],
+                "warnings": [],
+                "expected": {
+                    "tmdbid": 1,
+                    "episode_count": 1,
+                    "episode_min": 1,
+                    "episode_max": 1,
+                    "min_seed_days": 0,
+                },
+                "hlink": {"path": str(hlink_root)},
+                "strm": {"strm": {"roots": [{"path": str(strm_root)}]}},
+                "qbittorrent": {"hashes": ["feedface00001234567890"]},
+                "filesystem": {"source_roots": [{"path": str(source_root)}]},
+            }
+            current_precheck = {
+                "ready_for_execute": False,
+                "blockers": ["strm_root_missing"],
+                "cloud_media": {"skipped": True},
+                "qbittorrent": {"hashes": ["feedface00001234567890"]},
+            }
+
+            class FakeClient:
+                def __init__(self, *_args, **_kwargs):
+                    pass
+
+                def login(self):
+                    raise AssertionError("qB delete client must not be created after a failed current precheck")
+
+            with patch(
+                "series_cloud_archiver.hlink_cleanup.preview_cloud_hlink_cleanup",
+                return_value=current_precheck,
+            ) as fresh_preview, patch(
+                "series_cloud_archiver.hlink_cleanup.QBClient", FakeClient
+            ):
+                report = execute_cloud_hlink_cleanup(preview, "http://qb.example")
+
+            self.assertFalse(report["ok"])
+            self.assertIn("current_precheck_not_ready_for_execute", report["blockers"])
+            self.assertEqual(fresh_preview.call_args.kwargs["min_seed_days"], 0)
+            self.assertTrue(hlink_root.exists())
+            self.assertTrue(source_root.exists())
 
     def test_cli_requires_approval_before_hlink_cleanup_execute(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

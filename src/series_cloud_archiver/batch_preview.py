@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import shlex
@@ -61,8 +62,11 @@ def build_batch_share_preview_plan(
     base_url: str = "",
     token: str = "",
     channels: Optional[Sequence[str]] = None,
+    engines: Optional[Sequence[str]] = None,
+    drive_type: str = "",
     storage: str = "115-default",
     timeout: int = 60,
+    auth_scheme: str = "x-api-key",
     preview_output_dir: str = "",
     max_nested_depth: int = 3,
     max_preview_size_delta: float = 0.35,
@@ -72,6 +76,10 @@ def build_batch_share_preview_plan(
 ) -> Dict[str, object]:
     """Build or execute readonly MV3 share previews for batch-plan candidates."""
 
+    clean_channels = [str(item).strip() for item in (channels or []) if str(item).strip()]
+    clean_engines = [str(item).strip() for item in (engines or []) if str(item).strip()]
+    if clean_channels and clean_engines:
+        raise ValueError("search_channel_and_engine_mutually_exclusive")
     wanted_buckets = set(str(item) for item in (buckets or DEFAULT_PREVIEW_BUCKETS) if str(item))
     allowed_blockers = set(str(item) for item in (allowed_best_blockers or DEFAULT_ALLOWED_BEST_BLOCKERS) if str(item))
     allowed_review_decisions = set(
@@ -97,19 +105,27 @@ def build_batch_share_preview_plan(
             review_item=review_by_key.get(_identity_key(item), {}),
             allowed_review_decisions=allowed_review_decisions,
             storage=storage,
+            override_channels=clean_channels,
+            override_engines=clean_engines,
+            override_drive_type=drive_type,
         )
         if execute_preview and row["status"] == "planned_preview":
             if preview_func is None:
                 raise ValueError("preview_func is required when execute_preview=True")
-            preview_channels = list(channels or []) or _string_list(row.get("channels"))
+            preview_engines = clean_engines or _string_list(row.get("engines"))
+            preview_channels = [] if preview_engines else (clean_channels or _string_list(row.get("channels")))
+            preview_drive_type = str(drive_type or row.get("drive_type") or "").strip()
             report = _run_preview(
                 preview_func,
                 base_url,
                 token,
                 row,
                 channels=preview_channels,
+                engines=preview_engines,
+                drive_type=preview_drive_type,
                 storage=storage,
                 timeout=timeout,
+                auth_scheme=auth_scheme,
             )
             row["nested_previews"] = []
             row["nested_preview_attempted"] = False
@@ -139,8 +155,11 @@ def build_batch_share_preview_plan(
                     token,
                     row,
                     channels=preview_channels,
+                    engines=preview_engines,
+                    drive_type=preview_drive_type,
                     storage=storage,
                     timeout=timeout,
+                    auth_scheme=auth_scheme,
                     browse_cid=str(nested["cid"]),
                 )
                 row["nested_previews"][-1]["ok"] = bool(report.get("ok"))
@@ -186,7 +205,9 @@ def build_batch_share_preview_plan(
             "limit": limit,
             "execute_preview": execute_preview,
             "storage": storage,
-            "channels": list(channels or []),
+            "channels": clean_channels,
+            "engines": clean_engines,
+            "drive_type": str(drive_type or ""),
             "preview_output_dir": preview_output_dir,
             "max_nested_depth": max_nested_depth,
             "max_preview_size_delta": max_preview_size_delta,
@@ -199,6 +220,19 @@ def build_batch_share_preview_plan(
     }
 
 
+def _accepts_kwarg(func: Callable[..., object], name: str) -> bool:
+    try:
+        sig = inspect.signature(func)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+        if param.name == name:
+            return True
+    return False
+
+
 def _run_preview(
     preview_func: PreviewFunc,
     base_url: str,
@@ -206,26 +240,33 @@ def _run_preview(
     row: Dict[str, object],
     *,
     channels: List[str],
+    engines: Optional[List[str]] = None,
+    drive_type: str = "",
     storage: str,
     timeout: int,
+    auth_scheme: str = "x-api-key",
     browse_cid: str = "",
 ) -> Dict[str, object]:
-    return preview_func(
-        base_url,
-        token,
-        row["keyword"],
-        selection_index=int(row["selection_index"] or 1),
-        browse_cid=browse_cid,
-        expected_episode_count=int(row["expected_episode_count"] or 0),
-        expected_episode_min=int(row["expected_episode_min"] or 0),
-        expected_episode_max=int(row["expected_episode_max"] or 0),
-        expected_episodes=_int_list(row.get("expected_episodes")),
-        channels=channels,
-        expected_title_contains=str(row.get("expected_title_contains") or ""),
-        expected_resource_title=str(row.get("expected_resource_title") or row.get("candidate_title") or ""),
-        storage=storage,
-        timeout=timeout,
-    )
+    kwargs: Dict[str, object] = {
+        "selection_index": int(row["selection_index"] or 1),
+        "browse_cid": browse_cid,
+        "expected_episode_count": int(row["expected_episode_count"] or 0),
+        "expected_episode_min": int(row["expected_episode_min"] or 0),
+        "expected_episode_max": int(row["expected_episode_max"] or 0),
+        "expected_episodes": _int_list(row.get("expected_episodes")),
+        "channels": channels,
+        "expected_title_contains": str(row.get("expected_title_contains") or ""),
+        "expected_resource_title": str(row.get("expected_resource_title") or row.get("candidate_title") or ""),
+        "storage": storage,
+        "timeout": timeout,
+    }
+    if engines or _accepts_kwarg(preview_func, "engines"):
+        kwargs["engines"] = list(engines or [])
+    if drive_type or _accepts_kwarg(preview_func, "drive_type"):
+        kwargs["drive_type"] = drive_type
+    if auth_scheme != "x-api-key" or _accepts_kwarg(preview_func, "auth_scheme"):
+        kwargs["auth_scheme"] = auth_scheme
+    return preview_func(base_url, token, row["keyword"], **kwargs)
 
 
 def _nested_folder_for_preview(report: Dict[str, object], *, expected_season: int) -> Dict[str, str]:
@@ -421,6 +462,9 @@ def _preview_row(
     review_item: Dict[str, object],
     allowed_review_decisions: set[str],
     storage: str,
+    override_channels: Optional[List[str]] = None,
+    override_engines: Optional[List[str]] = None,
+    override_drive_type: str = "",
 ) -> Dict[str, object]:
     diagnostics = item.get("candidate_diagnostics") if isinstance(item.get("candidate_diagnostics"), dict) else {}
     best = diagnostics.get("best_candidate") if isinstance(diagnostics.get("best_candidate"), dict) else {}
@@ -437,7 +481,21 @@ def _preview_row(
     keyword = str(best.get("search_keyword") or title)
     selection_index = int(best.get("search_index") or 0)
     blockers = set(_string_list(best.get("blockers")))
-    candidate_channel = _candidate_channel(item, best)
+    row_engines = list(override_engines or []) or _string_list(best.get("engines")) or _string_list(item.get("search_engines"))
+    if row_engines:
+        row_channels: List[str] = []
+    elif override_channels:
+        row_channels = list(override_channels)
+    else:
+        explicit_channels = _string_list(best.get("search_channels")) or _string_list(item.get("search_channels"))
+        if explicit_channels:
+            row_channels = explicit_channels
+        elif str(best.get("source_label") or "").strip() or str(best.get("drive_type") or "").strip():
+            row_channels = []
+        else:
+            candidate_channel = _candidate_channel(item, best)
+            row_channels = [candidate_channel] if candidate_channel else []
+    row_drive_type = str(override_drive_type or item.get("search_drive_type") or best.get("drive_type") or "").strip()
     skip_reasons: List[str] = []
     review_candidate_changed = False
 
@@ -483,7 +541,9 @@ def _preview_row(
         "candidate_score": int(best.get("score") or 0) if best else 0,
         "candidate_size_delta_ratio": best.get("size_delta_ratio") if best else None,
         "candidate_blockers": sorted(blockers),
-        "channels": [candidate_channel] if candidate_channel else [],
+        "channels": row_channels,
+        "engines": row_engines,
+        "drive_type": row_drive_type,
         "review_decision": review_decision,
         "review_next_action": str(review_item.get("next_action") or "") if review_item else "",
         "review_candidate_changed": review_candidate_changed,
@@ -724,8 +784,13 @@ def _preview_command(row: Dict[str, object], *, env_file: str, storage: str) -> 
                 str(row.get("expected_episode_max") or 0),
             ]
         )
-    for channel in _string_list(row.get("channels")):
-        args.extend(["--channel", channel])
+    for engine in _string_list(row.get("engines")):
+        args.extend(["--engine", engine])
+    if not _string_list(row.get("engines")):
+        for channel in _string_list(row.get("channels")):
+            args.extend(["--channel", channel])
+    if str(row.get("drive_type") or "").strip():
+        args.extend(["--drive-type", str(row.get("drive_type") or "").strip()])
     return " ".join(_shell_quote(part) for part in args)
 
 
@@ -821,6 +886,8 @@ def _receive_plan_row(
         "review_decision": review_decision,
         "review_next_action": str(review_item.get("next_action") or ""),
         "channels": _preview_receive_channels(item),
+        "engines": _preview_receive_engines(item),
+        "drive_type": _preview_receive_drive_type(item),
         "browse_cid": browse_cid,
         "browse_index": browse_index,
         "receive_mode": receive_mode,
@@ -920,8 +987,13 @@ def _receive_command(row: Dict[str, object], *, env_file: str) -> str:
     )
     if row.get("browse_cid"):
         args.extend(["--browse-cid", str(row.get("browse_cid") or "")])
-    for channel in _string_list(row.get("channels")):
-        args.extend(["--channel", channel])
+    for engine in _string_list(row.get("engines")):
+        args.extend(["--engine", engine])
+    if not _string_list(row.get("engines")):
+        for channel in _string_list(row.get("channels")):
+            args.extend(["--channel", channel])
+    if str(row.get("drive_type") or "").strip():
+        args.extend(["--drive-type", str(row.get("drive_type") or "").strip()])
     if row.get("receive_mode") == "receive_selected_folder":
         args.append("--receive-selected-folder")
         args.extend(["--verified-folder-browse-report", str(row.get("verified_folder_browse_report") or "")])
@@ -930,12 +1002,25 @@ def _receive_command(row: Dict[str, object], *, env_file: str) -> str:
     return " ".join(_shell_quote(part) for part in args) + "  # approval required before execution"
 
 
+def _preview_receive_engines(item: Dict[str, object]) -> List[str]:
+    preview_report = item.get("preview_report") if isinstance(item.get("preview_report"), dict) else {}
+    return _string_list(item.get("engines")) or _string_list(preview_report.get("engines"))
+
+
+def _preview_receive_drive_type(item: Dict[str, object]) -> str:
+    preview_report = item.get("preview_report") if isinstance(item.get("preview_report"), dict) else {}
+    return str(item.get("drive_type") or preview_report.get("drive_type") or "").strip()
+
+
 def _preview_receive_channels(item: Dict[str, object]) -> List[str]:
+    if _preview_receive_engines(item):
+        return []
     preview_report = item.get("preview_report") if isinstance(item.get("preview_report"), dict) else {}
     selected = preview_report.get("selected") if isinstance(preview_report.get("selected"), dict) else {}
-    channels = _string_list(item.get("channels"))
-    if not channels and str(selected.get("channel") or ""):
-        channels = [str(selected.get("channel") or "")]
+    channels = _string_list(item.get("channels")) or _string_list(preview_report.get("channels"))
+    if not channels and not str(selected.get("source_label") or "").strip() and not str(selected.get("drive_type") or "").strip():
+        if str(selected.get("channel") or ""):
+            channels = [str(selected.get("channel") or "")]
     return channels
 
 

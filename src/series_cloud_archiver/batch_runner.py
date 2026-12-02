@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import inspect
 import io
 import json
 import re
@@ -1024,6 +1025,7 @@ def _run_source_orphan_recovery_item(
         path_aliases=getattr(config, "path_aliases", {}) or {},
         mv3_base_url=_config_value(config, "mv3_base_url"),
         mv3_token=_config_value(config, "mv3_token"),
+        mv3_auth_scheme=_config_value(config, "mv3_auth_scheme") or "x-api-key",
     )
     if not _append_stage(
         row,
@@ -1348,6 +1350,8 @@ def _run_finalize_item(
         return row
 
     if cloud_season_path and _config_value(config, "mv3_base_url") and _config_value(config, "mv3_token"):
+        mv3_auth_scheme = _config_value(config, "mv3_auth_scheme") or "x-api-key"
+        dup_optional = {"auth_scheme": mv3_auth_scheme} if (mv3_auth_scheme != "x-api-key" or _accepts_kwarg(actions.cloud_duplicate_cleanup, "auth_scheme")) else {}
         duplicate_preview = actions.cloud_duplicate_cleanup(
             _config_value(config, "mv3_base_url"),
             _config_value(config, "mv3_token"),
@@ -1358,6 +1362,7 @@ def _run_finalize_item(
             timeout=timeout,
             approve_delete=False,
             expected_delete_count=-1,
+            **dup_optional,
         )
         if not _append_stage(
             row,
@@ -1384,6 +1389,7 @@ def _run_finalize_item(
                 timeout=timeout,
                 approve_delete=True,
                 expected_delete_count=duplicate_count,
+                **dup_optional,
             )
             if not _append_stage(
                 row,
@@ -1403,6 +1409,7 @@ def _run_finalize_item(
                 timeout=timeout,
                 approve_delete=False,
                 expected_delete_count=-1,
+                **dup_optional,
             )
             if not _append_stage(
                 row,
@@ -1543,6 +1550,7 @@ def _run_finalize_item(
         forbidden_target_prefixes=forbidden_prefixes,
         mv3_base_url=_config_value(config, "mv3_base_url"),
         mv3_token=_config_value(config, "mv3_token"),
+        mv3_auth_scheme=_config_value(config, "mv3_auth_scheme") or "x-api-key",
         cloud_media_path=cloud_title_path,
         cloud_media_storage=cloud_media_storage,
     )
@@ -1657,6 +1665,7 @@ def _run_finalize_item(
         path_aliases=getattr(config, "path_aliases", {}) or {},
         mv3_base_url=_config_value(config, "mv3_base_url"),
         mv3_token=_config_value(config, "mv3_token"),
+        mv3_auth_scheme=_config_value(config, "mv3_auth_scheme") or "x-api-key",
         timeout=timeout,
     )
     if not _append_stage(
@@ -1704,6 +1713,7 @@ def _run_finalize_item(
                     path_aliases=getattr(config, "path_aliases", {}) or {},
                     mv3_base_url=_config_value(config, "mv3_base_url"),
                     mv3_token=_config_value(config, "mv3_token"),
+                    mv3_auth_scheme=_config_value(config, "mv3_auth_scheme") or "x-api-key",
                 )
                 if _append_stage(
                     row,
@@ -1813,6 +1823,7 @@ def _source_orphan_recovery_preview(
         forbidden_target_prefixes=forbidden_prefixes,
         mv3_base_url=_config_value(config, "mv3_base_url"),
         mv3_token=_config_value(config, "mv3_token"),
+        mv3_auth_scheme=_config_value(config, "mv3_auth_scheme") or "x-api-key",
         cloud_media_path=cloud_title_path,
         cloud_media_storage=cloud_media_storage,
     )
@@ -1864,6 +1875,7 @@ def _source_orphan_recovery_noop_report(
         forbidden_target_prefixes=forbidden_prefixes,
         mv3_base_url=_config_value(config, "mv3_base_url"),
         mv3_token=_config_value(config, "mv3_token"),
+        mv3_auth_scheme=_config_value(config, "mv3_auth_scheme") or "x-api-key",
         cloud_media_path=cloud_title_path,
         cloud_media_storage=cloud_media_storage,
     )
@@ -2007,6 +2019,7 @@ def _already_cleaned_noop_report(
         forbidden_target_prefixes=forbidden_prefixes,
         mv3_base_url=_config_value(config, "mv3_base_url"),
         mv3_token=_config_value(config, "mv3_token"),
+        mv3_auth_scheme=_config_value(config, "mv3_auth_scheme") or "x-api-key",
         cloud_media_path=cloud_title_path,
         cloud_media_storage=cloud_media_storage,
         timeout=timeout,
@@ -2082,6 +2095,7 @@ def _already_cleaned_no_hash_absent_report(
         forbidden_target_prefixes=forbidden_prefixes,
         mv3_base_url=_config_value(config, "mv3_base_url"),
         mv3_token=_config_value(config, "mv3_token"),
+        mv3_auth_scheme=_config_value(config, "mv3_auth_scheme") or "x-api-key",
         cloud_media_path=cloud_title_path,
         cloud_media_storage=cloud_media_storage,
         timeout=timeout,
@@ -2153,6 +2167,8 @@ def _cleanup_hlink_root_variants(hlink_root: str, source_paths: Sequence[str]) -
 
 def _source_path_to_hlink_variant(path: str) -> str:
     normalized = str(path or "").rstrip("/")
+    if normalized.startswith("/example-source/"):
+        return f"/example-hlink/{normalized.removeprefix('/example-source/')}"
     match = re.match(r"^(/volume\d+)/(?:volume\d+/)?TV/(.+)$", normalized)
     if match:
         return f"{match.group(1)}/hlink/TV/{match.group(2)}"
@@ -2236,6 +2252,17 @@ def _write_json(path: Path, report: Dict[str, object]) -> None:
 
 def _config_value(config: object, name: str) -> str:
     return str(getattr(config, name, "") or "")
+
+
+def _accepts_kwarg(func: Callable[..., object], name: str) -> bool:
+    try:
+        sig = inspect.signature(func)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == name:
+            return True
+    return False
 
 
 def _batch_item(
@@ -2375,6 +2402,9 @@ def _batch_item(
         "recommended_candidate": recommended,
         "candidate_count": len(share_candidates),
         "candidate_diagnostics": candidate_diagnostics,
+        "search_engines": _string_list(share_item.get("engines")),
+        "search_channels": _string_list(share_item.get("channels")),
+        "search_drive_type": str(share_item.get("drive_type") or ""),
         "merged_duplicate_count": int(share_item.get("merged_duplicate_count") or 0),
         "cleanup_preview_ready": _cleanup_preview_ready(cleanup_preview) if cleanup_preview else None,
         "cleanup_preview_blockers": _string_list(cleanup_preview.get("blockers")) + _string_list(cleanup_preview.get("execution_blockers")) if cleanup_preview else [],
@@ -2673,6 +2703,9 @@ def _finalize_commands(
     embedded_policy = _normalize_embedded_subtitle_policy(embedded_subtitle_policy)
     preview_report = f"{report_prefix}-cleanup-preview.json"
     expected_hash_placeholder = "<full-qb-hash-from-cleanup-preview>"
+    normalized_expected_episodes = sorted({int(episode) for episode in expected_episodes if int(episode) > 0})
+    expected_episode_min = min(normalized_expected_episodes) if normalized_expected_episodes else 1
+    expected_episode_max = max(normalized_expected_episodes) if normalized_expected_episodes else expected_count
     return [
         {
             "stage": "strm_verify",
@@ -2680,7 +2713,7 @@ def _finalize_commands(
             "command": (
                 f"PYTHONPATH=src python3 -m series_cloud_archiver strm-verify --title {title_q} "
                 f"--strm-root {strm_q} --expected-episode-count {expected_count} "
-                f"--expected-episode-min 1 --expected-episode-max {expected_count} "
+                f"--expected-episode-min {expected_episode_min} --expected-episode-max {expected_episode_max} "
                 f"--required-target-prefix {required_q} {forbidden_args} "
                 f"--format json --output {report_prefix}-strm-verify.json"
             ),
@@ -2719,7 +2752,7 @@ def _finalize_commands(
                 f"PYTHONPATH=src python3 -m series_cloud_archiver emby-media-updated {env}"
                 f"--title {title_q} {emby_updated_args} --update-type Created "
                 f"--strm-path-prefix {service_q} --expected-episode-count {expected_count} "
-                f"--expected-episode-min 1 --expected-episode-max {expected_count} "
+                f"--expected-episode-min {expected_episode_min} --expected-episode-max {expected_episode_max} "
                 f"--verify-poll-seconds 3 --verify-max-wait-seconds 45 "
                 f"--format json --output {report_prefix}-emby-media-updated.json"
             ),
@@ -2731,7 +2764,7 @@ def _finalize_commands(
                 f"PYTHONPATH=src python3 -m series_cloud_archiver cloud-hlink-cleanup-preview {env}"
                 f"--title {title_contains_q} --expected-tmdbid {tmdbid} --hlink-root {hlink_q} "
                 f"--strm-root {strm_q} --expected-episode-count {expected_count} "
-                f"--expected-episode-min 1 --expected-episode-max {expected_count} "
+                f"--expected-episode-min {expected_episode_min} --expected-episode-max {expected_episode_max} "
                 f"--required-target-prefix {required_q} {forbidden_args} "
                 f"--cloud-media-path {cloud_title_q} --cloud-media-storage 115-default "
                 f"--format json --output {preview_report}"
@@ -2919,6 +2952,11 @@ def _candidate_diagnostic_summary(
         "search_keyword": str(candidate.get("search_keyword") or ""),
         "title": str(candidate.get("title") or ""),
         "channel": str(candidate.get("channel") or ""),
+        "source_label": str(candidate.get("source_label") or ""),
+        "drive_type": str(candidate.get("drive_type") or ""),
+        "engines": _string_list(candidate.get("engines")),
+        "search_channels": _string_list(candidate.get("search_channels")),
+        "needs_resolve": bool(candidate.get("needs_resolve")),
         "score": int(candidate.get("score") or 0),
         "size": str(candidate.get("size") or ""),
         "size_bytes": int(candidate.get("size_bytes") or 0),

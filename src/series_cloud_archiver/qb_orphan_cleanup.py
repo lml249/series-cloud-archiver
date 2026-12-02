@@ -38,6 +38,7 @@ def preview_qb_orphan_torrent_cleanup(
     forbidden_target_prefixes: Optional[Sequence[str]] = None,
     mv3_base_url: str = "",
     mv3_token: str = "",
+    mv3_auth_scheme: str = "x-api-key",
     cloud_media_path: str = "",
     cloud_media_folder_id: str = "",
     cloud_media_storage: str = "115-default",
@@ -112,6 +113,7 @@ def preview_qb_orphan_torrent_cleanup(
                     path=cloud_media_path,
                     folder_id=cloud_media_folder_id,
                     storage=cloud_media_storage,
+                    auth_scheme=mv3_auth_scheme,
                 )
             except Exception as exc:  # pragma: no cover - exercised by integration
                 cloud_media_report = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
@@ -197,6 +199,7 @@ def verify_no_hash_local_absent_cleanup(
     forbidden_target_prefixes: Optional[Sequence[str]] = None,
     mv3_base_url: str = "",
     mv3_token: str = "",
+    mv3_auth_scheme: str = "x-api-key",
     cloud_media_path: str = "",
     cloud_media_folder_id: str = "",
     cloud_media_storage: str = "115-default",
@@ -271,6 +274,7 @@ def verify_no_hash_local_absent_cleanup(
                     path=cloud_media_path,
                     folder_id=cloud_media_folder_id,
                     storage=cloud_media_storage,
+                    auth_scheme=mv3_auth_scheme,
                 )
             except Exception as exc:  # pragma: no cover - exercised by integration
                 cloud_media_report = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
@@ -342,6 +346,7 @@ def execute_qb_orphan_torrent_cleanup(
     path_aliases: Optional[Dict[str, str]] = None,
     mv3_base_url: str = "",
     mv3_token: str = "",
+    mv3_auth_scheme: str = "x-api-key",
     timeout: int = 20,
 ) -> Dict[str, object]:
     blockers: List[str] = []
@@ -385,6 +390,7 @@ def execute_qb_orphan_torrent_cleanup(
             forbidden_target_prefixes=expected.get("forbidden_target_prefixes") if isinstance(expected.get("forbidden_target_prefixes"), list) else [],
             mv3_base_url=mv3_base_url,
             mv3_token=mv3_token,
+            mv3_auth_scheme=mv3_auth_scheme,
             cloud_media_path=str(expected.get("cloud_media_path") or ""),
             cloud_media_folder_id=str(expected.get("cloud_media_folder_id") or ""),
             cloud_media_storage=str(expected.get("cloud_media_storage") or "115-default"),

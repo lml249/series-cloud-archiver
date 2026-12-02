@@ -34,6 +34,7 @@ def preview_cloud_hlink_cleanup(
     forbidden_target_prefixes: Optional[Sequence[str]] = None,
     mv3_base_url: str = "",
     mv3_token: str = "",
+    mv3_auth_scheme: str = "x-api-key",
     cloud_media_path: str = "",
     cloud_media_folder_id: str = "",
     cloud_media_storage: str = "115-default",
@@ -81,6 +82,7 @@ def preview_cloud_hlink_cleanup(
                     path=cloud_media_path,
                     folder_id=cloud_media_folder_id,
                     storage=cloud_media_storage,
+                    auth_scheme=mv3_auth_scheme,
                 )
             except Exception as exc:  # pragma: no cover - exercised by integration
                 cloud_media_report = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
@@ -184,6 +186,7 @@ def preview_cloud_hlink_orphan_cleanup(
     forbidden_target_prefixes: Optional[Sequence[str]] = None,
     mv3_base_url: str = "",
     mv3_token: str = "",
+    mv3_auth_scheme: str = "x-api-key",
     cloud_media_path: str = "",
     cloud_media_folder_id: str = "",
     cloud_media_storage: str = "115-default",
@@ -231,6 +234,7 @@ def preview_cloud_hlink_orphan_cleanup(
                     path=cloud_media_path,
                     folder_id=cloud_media_folder_id,
                     storage=cloud_media_storage,
+                    auth_scheme=mv3_auth_scheme,
                 )
             except Exception as exc:  # pragma: no cover - exercised by integration
                 cloud_media_report = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
@@ -309,6 +313,7 @@ def preview_cloud_hlink_orphan_multiseason_cleanup(
     forbidden_target_prefixes: Optional[Sequence[str]] = None,
     mv3_base_url: str = "",
     mv3_token: str = "",
+    mv3_auth_scheme: str = "x-api-key",
     cloud_media_path: str = "",
     cloud_media_folder_id: str = "",
     cloud_media_storage: str = "115-default",
@@ -405,6 +410,7 @@ def preview_cloud_hlink_orphan_multiseason_cleanup(
                     path=cloud_media_path,
                     folder_id=cloud_media_folder_id,
                     storage=cloud_media_storage,
+                    auth_scheme=mv3_auth_scheme,
                 )
             except Exception as exc:  # pragma: no cover - exercised by integration
                 cloud_media_report = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
@@ -490,6 +496,7 @@ def preview_cloud_hlink_source_multiseason_cleanup(
     forbidden_target_prefixes: Optional[Sequence[str]] = None,
     mv3_base_url: str = "",
     mv3_token: str = "",
+    mv3_auth_scheme: str = "x-api-key",
     cloud_media_path: str = "",
     cloud_media_folder_id: str = "",
     cloud_media_storage: str = "115-default",
@@ -626,6 +633,7 @@ def preview_cloud_hlink_source_multiseason_cleanup(
                     path=cloud_media_path,
                     folder_id=cloud_media_folder_id,
                     storage=cloud_media_storage,
+                    auth_scheme=mv3_auth_scheme,
                 )
             except Exception as exc:  # pragma: no cover - exercised by integration
                 cloud_media_report = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
@@ -725,6 +733,7 @@ def preview_cloud_source_residual_cleanup(
     forbidden_target_prefixes: Optional[Sequence[str]] = None,
     mv3_base_url: str = "",
     mv3_token: str = "",
+    mv3_auth_scheme: str = "x-api-key",
     cloud_media_path: str = "",
     cloud_media_folder_id: str = "",
     cloud_media_storage: str = "115-default",
@@ -818,6 +827,7 @@ def preview_cloud_source_residual_cleanup(
                     path=cloud_media_path,
                     folder_id=cloud_media_folder_id,
                     storage=cloud_media_storage,
+                    auth_scheme=mv3_auth_scheme,
                 )
             except Exception as exc:  # pragma: no cover - exercised by integration
                 cloud_media_report = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
@@ -886,6 +896,7 @@ def preview_cloud_source_orphan_cleanup(
     forbidden_target_prefixes: Optional[Sequence[str]] = None,
     mv3_base_url: str = "",
     mv3_token: str = "",
+    mv3_auth_scheme: str = "x-api-key",
     cloud_media_path: str = "",
     cloud_media_folder_id: str = "",
     cloud_media_storage: str = "115-default",
@@ -936,6 +947,7 @@ def preview_cloud_source_orphan_cleanup(
                     path=cloud_media_path,
                     folder_id=cloud_media_folder_id,
                     storage=cloud_media_storage,
+                    auth_scheme=mv3_auth_scheme,
                 )
             except Exception as exc:  # pragma: no cover - exercised by integration
                 cloud_media_report = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
@@ -1015,6 +1027,7 @@ def preview_cloud_source_orphan_multiroot_cleanup(
     forbidden_target_prefixes: Optional[Sequence[str]] = None,
     mv3_base_url: str = "",
     mv3_token: str = "",
+    mv3_auth_scheme: str = "x-api-key",
     cloud_media_path: str = "",
     cloud_media_folder_id: str = "",
     cloud_media_storage: str = "115-default",
@@ -1084,6 +1097,7 @@ def preview_cloud_source_orphan_multiroot_cleanup(
                     path=cloud_media_path,
                     folder_id=cloud_media_folder_id,
                     storage=cloud_media_storage,
+                    auth_scheme=mv3_auth_scheme,
                 )
             except Exception as exc:  # pragma: no cover - exercised by integration
                 cloud_media_report = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
@@ -1162,6 +1176,7 @@ def execute_cloud_hlink_cleanup(
     path_aliases: Optional[Dict[str, str]] = None,
     mv3_base_url: str = "",
     mv3_token: str = "",
+    mv3_auth_scheme: str = "x-api-key",
     timeout: int = 20,
 ) -> Dict[str, object]:
     blockers: List[str] = []
@@ -1184,28 +1199,47 @@ def execute_cloud_hlink_cleanup(
         blockers.append("hlink_root_required")
 
     expected = preview.get("expected") if isinstance(preview.get("expected"), dict) else {}
+    strm_report = preview.get("strm") if isinstance(preview.get("strm"), dict) else {}
+    strm_roots = [root.get("path") for root in strm_report.get("strm", {}).get("roots", [])] if isinstance(strm_report.get("strm"), dict) else []
+    strm_root = str(strm_roots[0] or "") if strm_roots else ""
+    if not strm_root:
+        blockers.append("strm_root_required")
+
     cloud_media_path = str(expected.get("cloud_media_path") or "")
     cloud_media_folder_id = str(expected.get("cloud_media_folder_id") or "")
     cloud_media_storage = str(expected.get("cloud_media_storage") or "115-default")
     current_cloud_media: Dict[str, object] = {"skipped": True}
-    if (cloud_media_path or cloud_media_folder_id) and not blockers:
-        if not mv3_base_url or not mv3_token:
-            current_cloud_media = {"skipped": True, "reason": "mv3_credentials_required"}
-            blockers.append("mv3_credentials_required_for_cloud_media_sidecar_verify")
-        else:
-            try:
-                current_cloud_media = verify_mv3_cloud_media_sidecars(
-                    mv3_base_url,
-                    mv3_token,
-                    path=cloud_media_path,
-                    folder_id=cloud_media_folder_id,
-                    storage=cloud_media_storage,
-                )
-            except Exception as exc:  # pragma: no cover - exercised by integration
-                current_cloud_media = {"ok": False, "error": f"{type(exc).__name__}:{exc}"}
-                blockers.append("cloud_media_sidecar_verify_failed")
-            if current_cloud_media and not current_cloud_media.get("ok"):
-                blockers.extend(str(blocker) for blocker in current_cloud_media.get("blockers", []) if blocker)
+    current_precheck: Dict[str, object] = {}
+    if not blockers:
+        current_precheck = preview_cloud_hlink_cleanup(
+            str(preview.get("title") or ""),
+            hlink_root,
+            strm_root,
+            expected_tmdbid=int(expected.get("tmdbid") or 0),
+            expected_episode_count=int(expected.get("episode_count") or 0),
+            expected_episode_min=int(expected.get("episode_min") or 0),
+            expected_episode_max=int(expected.get("episode_max") or 0),
+            qb_base_url=qb_base_url,
+            qb_user=qb_user,
+            qb_pass=qb_pass,
+            path_aliases=path_aliases,
+            min_seed_days=int(expected["min_seed_days"]) if expected.get("min_seed_days") is not None else 7,
+            required_target_prefix=str(expected.get("required_target_prefix") or ""),
+            forbidden_target_prefixes=expected.get("forbidden_target_prefixes") if isinstance(expected.get("forbidden_target_prefixes"), list) else [],
+            mv3_base_url=mv3_base_url,
+            mv3_token=mv3_token,
+            mv3_auth_scheme=mv3_auth_scheme,
+            cloud_media_path=cloud_media_path,
+            cloud_media_folder_id=cloud_media_folder_id,
+            cloud_media_storage=cloud_media_storage,
+        )
+        current_cloud_media = current_precheck.get("cloud_media") if isinstance(current_precheck.get("cloud_media"), dict) else {"skipped": True}
+        if not current_precheck.get("ready_for_execute"):
+            blockers.append("current_precheck_not_ready_for_execute")
+        current_qb = current_precheck.get("qbittorrent") if isinstance(current_precheck.get("qbittorrent"), dict) else {}
+        current_hashes = sorted({str(item) for item in current_qb.get("hashes", []) if str(item)}) if isinstance(current_qb.get("hashes"), list) else []
+        if sorted(hashes) != current_hashes:
+            blockers.append("current_qb_hashes_mismatch")
 
     delete_result: Dict[str, object] = {}
     removed_hlink: Dict[str, object] = {}
@@ -1235,6 +1269,7 @@ def execute_cloud_hlink_cleanup(
         "title": preview.get("title", ""),
         "ok": not blockers,
         "approved": True,
+        "current_precheck": current_precheck,
         "current_cloud_media": current_cloud_media,
         "qb_delete": delete_result,
         "hlink_delete": removed_hlink,
@@ -1253,6 +1288,7 @@ def execute_cloud_hlink_orphan_cleanup(
     path_aliases: Optional[Dict[str, str]] = None,
     mv3_base_url: str = "",
     mv3_token: str = "",
+    mv3_auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     blockers: List[str] = []
     if preview.get("mode") != "cloud-hlink-orphan-cleanup-preview":
@@ -1295,6 +1331,7 @@ def execute_cloud_hlink_orphan_cleanup(
             forbidden_target_prefixes=expected.get("forbidden_target_prefixes") if isinstance(expected.get("forbidden_target_prefixes"), list) else [],
             mv3_base_url=mv3_base_url,
             mv3_token=mv3_token,
+            mv3_auth_scheme=mv3_auth_scheme,
             cloud_media_path=str(expected.get("cloud_media_path") or ""),
             cloud_media_folder_id=str(expected.get("cloud_media_folder_id") or ""),
             cloud_media_storage=str(expected.get("cloud_media_storage") or "115-default"),
@@ -1334,6 +1371,7 @@ def execute_cloud_hlink_orphan_multiseason_cleanup(
     path_aliases: Optional[Dict[str, str]] = None,
     mv3_base_url: str = "",
     mv3_token: str = "",
+    mv3_auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     blockers: List[str] = []
     if preview.get("mode") != "cloud-hlink-orphan-multiseason-cleanup-preview":
@@ -1371,6 +1409,7 @@ def execute_cloud_hlink_orphan_multiseason_cleanup(
             forbidden_target_prefixes=expected.get("forbidden_target_prefixes") if isinstance(expected.get("forbidden_target_prefixes"), list) else [],
             mv3_base_url=mv3_base_url,
             mv3_token=mv3_token,
+            mv3_auth_scheme=mv3_auth_scheme,
             cloud_media_path=str(expected.get("cloud_media_path") or ""),
             cloud_media_folder_id=str(expected.get("cloud_media_folder_id") or ""),
             cloud_media_storage=str(expected.get("cloud_media_storage") or "115-default"),
@@ -1410,6 +1449,7 @@ def execute_cloud_hlink_source_multiseason_cleanup(
     path_aliases: Optional[Dict[str, str]] = None,
     mv3_base_url: str = "",
     mv3_token: str = "",
+    mv3_auth_scheme: str = "x-api-key",
     timeout: int = 20,
 ) -> Dict[str, object]:
     blockers: List[str] = []
@@ -1460,6 +1500,7 @@ def execute_cloud_hlink_source_multiseason_cleanup(
             forbidden_target_prefixes=expected.get("forbidden_target_prefixes") if isinstance(expected.get("forbidden_target_prefixes"), list) else [],
             mv3_base_url=mv3_base_url,
             mv3_token=mv3_token,
+            mv3_auth_scheme=mv3_auth_scheme,
             cloud_media_path=str(expected.get("cloud_media_path") or ""),
             cloud_media_folder_id=str(expected.get("cloud_media_folder_id") or ""),
             cloud_media_storage=str(expected.get("cloud_media_storage") or "115-default"),
@@ -1517,6 +1558,7 @@ def execute_cloud_source_residual_cleanup(
     path_aliases: Optional[Dict[str, str]] = None,
     mv3_base_url: str = "",
     mv3_token: str = "",
+    mv3_auth_scheme: str = "x-api-key",
     timeout: int = 20,
 ) -> Dict[str, object]:
     blockers: List[str] = []
@@ -1560,6 +1602,7 @@ def execute_cloud_source_residual_cleanup(
             forbidden_target_prefixes=expected.get("forbidden_target_prefixes") if isinstance(expected.get("forbidden_target_prefixes"), list) else [],
             mv3_base_url=mv3_base_url,
             mv3_token=mv3_token,
+            mv3_auth_scheme=mv3_auth_scheme,
             cloud_media_path=str(expected.get("cloud_media_path") or ""),
             cloud_media_folder_id=str(expected.get("cloud_media_folder_id") or ""),
             cloud_media_storage=str(expected.get("cloud_media_storage") or "115-default"),
@@ -1609,6 +1652,7 @@ def execute_cloud_source_orphan_cleanup(
     path_aliases: Optional[Dict[str, str]] = None,
     mv3_base_url: str = "",
     mv3_token: str = "",
+    mv3_auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     blockers: List[str] = []
     if preview.get("mode") != "cloud-source-orphan-cleanup-preview":
@@ -1651,6 +1695,7 @@ def execute_cloud_source_orphan_cleanup(
             forbidden_target_prefixes=expected.get("forbidden_target_prefixes") if isinstance(expected.get("forbidden_target_prefixes"), list) else [],
             mv3_base_url=mv3_base_url,
             mv3_token=mv3_token,
+            mv3_auth_scheme=mv3_auth_scheme,
             cloud_media_path=str(expected.get("cloud_media_path") or ""),
             cloud_media_folder_id=str(expected.get("cloud_media_folder_id") or ""),
             cloud_media_storage=str(expected.get("cloud_media_storage") or "115-default"),
@@ -1690,6 +1735,7 @@ def execute_cloud_source_orphan_multiroot_cleanup(
     path_aliases: Optional[Dict[str, str]] = None,
     mv3_base_url: str = "",
     mv3_token: str = "",
+    mv3_auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     blockers: List[str] = []
     if preview.get("mode") != "cloud-source-orphan-multiroot-cleanup-preview":
@@ -1733,6 +1779,7 @@ def execute_cloud_source_orphan_multiroot_cleanup(
             forbidden_target_prefixes=expected.get("forbidden_target_prefixes") if isinstance(expected.get("forbidden_target_prefixes"), list) else [],
             mv3_base_url=mv3_base_url,
             mv3_token=mv3_token,
+            mv3_auth_scheme=mv3_auth_scheme,
             cloud_media_path=str(expected.get("cloud_media_path") or ""),
             cloud_media_folder_id=str(expected.get("cloud_media_folder_id") or ""),
             cloud_media_storage=str(expected.get("cloud_media_storage") or "115-default"),

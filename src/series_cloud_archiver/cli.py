@@ -68,6 +68,12 @@ from .emby import (
     render_emby_task_wait_verify_report,
     wait_for_emby_task_and_verify_paths,
 )
+from .emby_movies import (
+    merge_emby_movie_versions,
+    render_emby_mcu_playlist_report,
+    render_emby_movie_versions_report,
+    sync_mcu_infinity_saga_playlist,
+)
 from .hlink_cleanup import (
     cleanup_empty_hlink_root,
     execute_cloud_hlink_source_multiseason_cleanup,
@@ -122,6 +128,16 @@ from .moviepilot import (
     render_mp_scrape_strm_report,
     scrape_mp_strm_path,
 )
+from .mcu_movies import (
+    audit_mcu_cloud_report,
+    build_mcu_candidate_plan,
+    load_mcu_cloud_report,
+    render_mcu_candidate_plan,
+    render_mcu_movie_report,
+    render_mcu_movie_strm_verification,
+    verify_mcu_movie_strm,
+)
+from .movie_ingest import render_mcu_movie_ingest_report, run_mcu_movie_ingest
 from .mv3 import (
     add_mv3_offline_task,
     audit_mv3_cloud_embedded_subtitles,
@@ -1111,7 +1127,9 @@ def build_parser() -> argparse.ArgumentParser:
     batch_share_preview_parser.add_argument("--max-nested-depth", type=int, default=3, help="Maximum unique nested share folders to browse while previewing")
     batch_share_preview_parser.add_argument("--max-preview-size-delta", type=float, default=0.35, help="Maximum local/preview video size delta ratio before blocking receive")
     batch_share_preview_parser.add_argument("--storage", default="115-default", help="MV3 cloud storage slug used when browsing the share")
-    batch_share_preview_parser.add_argument("--channel", action="append", default=[], help="Optional MV3 resource-search channel; can be repeated")
+    batch_share_preview_parser.add_argument("--channel", action="append", default=[], help="Optional legacy MV3 3.x resource-search channel; mutually exclusive with --engine")
+    batch_share_preview_parser.add_argument("--engine", action="append", default=[], help="Optional Muvyo v4 resource-search engine; can be repeated; mutually exclusive with --channel")
+    batch_share_preview_parser.add_argument("--drive-type", default="", help="Optional cloud drive type filter (for example: 115, baidupan, cloud189)")
     batch_share_preview_parser.add_argument("--timeout", type=int, default=60, help="Per-request timeout in seconds")
     batch_share_preview_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     batch_share_preview_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
@@ -1266,7 +1284,9 @@ def build_parser() -> argparse.ArgumentParser:
     batch_pipeline_parser.add_argument("--share-search-limit", type=int, default=0)
     batch_pipeline_parser.add_argument("--share-search-offset", type=int, default=0)
     batch_pipeline_parser.add_argument("--share-search-max-candidates", type=int, default=5)
-    batch_pipeline_parser.add_argument("--channel", action="append", default=[], help="Optional MV3 channel for share search/preview; can be repeated")
+    batch_pipeline_parser.add_argument("--channel", action="append", default=[], help="Optional legacy MV3 3.x channel for share search/preview; mutually exclusive with --engine")
+    batch_pipeline_parser.add_argument("--engine", action="append", default=[], help="Optional Muvyo v4 engine for share search/preview; can be repeated; mutually exclusive with --channel")
+    batch_pipeline_parser.add_argument("--drive-type", default="", help="Optional cloud drive type filter for share search/preview")
     batch_pipeline_parser.add_argument("--share-search-timeout", type=int, default=60)
     batch_pipeline_parser.add_argument("--execute-preview", action="store_true", help="Actually run readonly MV3 share previews")
     batch_pipeline_parser.add_argument("--preview-limit", type=int, default=10)
@@ -1373,7 +1393,9 @@ def build_parser() -> argparse.ArgumentParser:
     resource_search_parser = subcommands.add_parser("mv3-resource-search", help="Search MV3 resource sources without transferring")
     resource_search_parser.add_argument("--env-file", required=True, help="Local env file; never commit real values")
     resource_search_parser.add_argument("--keyword", required=True, help="Search keyword")
-    resource_search_parser.add_argument("--channel", action="append", default=[], help="Optional channel filter; can be repeated")
+    resource_search_parser.add_argument("--channel", action="append", default=[], help="Optional legacy MV3 3.x channel filter; mutually exclusive with --engine")
+    resource_search_parser.add_argument("--engine", action="append", default=[], help="Optional Muvyo v4 engine filter; can be repeated; mutually exclusive with --channel")
+    resource_search_parser.add_argument("--drive-type", default="", help="Optional cloud drive type filter (case-insensitive)")
     resource_search_parser.add_argument("--timeout", type=int, default=60, help="Per-request timeout in seconds")
     resource_search_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     resource_search_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
@@ -1384,7 +1406,9 @@ def build_parser() -> argparse.ArgumentParser:
     share_search_plan_parser.add_argument("--limit", type=int, default=10, help="Maximum transfer rows to search")
     share_search_plan_parser.add_argument("--offset", type=int, default=0, help="Skip this many transfer rows before searching")
     share_search_plan_parser.add_argument("--max-candidates", type=int, default=5, help="Maximum ranked search candidates per row")
-    share_search_plan_parser.add_argument("--channel", action="append", default=[], help="Optional channel filter; can be repeated")
+    share_search_plan_parser.add_argument("--channel", action="append", default=[], help="Optional legacy MV3 3.x channel filter; mutually exclusive with --engine")
+    share_search_plan_parser.add_argument("--engine", action="append", default=[], help="Optional Muvyo v4 engine filter; can be repeated; mutually exclusive with --channel")
+    share_search_plan_parser.add_argument("--drive-type", default="", help="Optional cloud drive type filter (case-insensitive)")
     share_search_plan_parser.add_argument("--timeout", type=int, default=60, help="Per-request timeout in seconds")
     share_search_plan_parser.add_argument("--checkpoint-output", default=None, help="Write a partial JSON/Markdown report after each searched row")
     share_search_plan_parser.add_argument("--checkpoint-each", action="store_true", help="Keep checkpoint-output updated after every row instead of only at the end")
@@ -1404,7 +1428,9 @@ def build_parser() -> argparse.ArgumentParser:
     share_preview_parser.add_argument("--expected-title-contains", default="", help="Safety check: selected title must contain this text")
     share_preview_parser.add_argument("--expected-resource-title", default="", help="Safety check: selected search result title must exactly match this value")
     share_preview_parser.add_argument("--storage", default="115-default", help="MV3 cloud storage slug used when browsing the share")
-    share_preview_parser.add_argument("--channel", action="append", default=[], help="Optional channel filter; can be repeated")
+    share_preview_parser.add_argument("--channel", action="append", default=[], help="Optional legacy MV3 3.x channel filter; mutually exclusive with --engine")
+    share_preview_parser.add_argument("--engine", action="append", default=[], help="Optional Muvyo v4 engine filter; can be repeated; mutually exclusive with --channel")
+    share_preview_parser.add_argument("--drive-type", default="", help="Optional cloud drive type filter (case-insensitive)")
     share_preview_parser.add_argument("--timeout", type=int, default=60, help="Per-request timeout in seconds")
     share_preview_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     share_preview_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
@@ -1426,7 +1452,9 @@ def build_parser() -> argparse.ArgumentParser:
     share_receive_parser.add_argument("--expected-resource-title", default="", help="Safety check: selected search result title must exactly match this value")
     share_receive_parser.add_argument("--target-path", default="/未整理", help="115 target path; defaults to /未整理")
     share_receive_parser.add_argument("--storage", default="115-default", help="MV3 cloud storage slug")
-    share_receive_parser.add_argument("--channel", action="append", default=[], help="Optional channel filter; can be repeated")
+    share_receive_parser.add_argument("--channel", action="append", default=[], help="Optional legacy MV3 3.x channel filter; mutually exclusive with --engine")
+    share_receive_parser.add_argument("--engine", action="append", default=[], help="Optional Muvyo v4 engine filter; can be repeated; mutually exclusive with --channel")
+    share_receive_parser.add_argument("--drive-type", default="", help="Optional cloud drive type filter (case-insensitive)")
     share_receive_parser.add_argument("--timeout", type=int, default=60, help="Per-request timeout in seconds")
     share_receive_parser.add_argument("--approve-receive", action="store_true", help="Required: actually receive one selected share item")
     share_receive_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
@@ -1776,6 +1804,98 @@ def build_parser() -> argparse.ArgumentParser:
     mv3_instances_parser.add_argument("--retry-failed-once", action="store_true", help="Retry a failed readonly GET once")
     mv3_instances_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     mv3_instances_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
+    mcu_audit_parser = subcommands.add_parser(
+        "mcu-movie-audit",
+        help="Classify the MCU Infinity Saga movie inventory without changing providers",
+    )
+    mcu_audit_parser.add_argument("--cloud-report", required=True, help="Marvel cloud comparison HTML or JSON report")
+    mcu_audit_parser.add_argument("--probe-report", action="append", default=[], help="Optional embedded-subtitle audit JSON; can be repeated")
+    mcu_audit_parser.add_argument(
+        "--verified-emby-tmdb-id",
+        action="append",
+        type=int,
+        default=[],
+        help="TMDB ID with separately verified Emby embedded Chinese subtitles; can be repeated",
+    )
+    mcu_audit_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    mcu_audit_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
+
+    mcu_candidate_parser = subcommands.add_parser(
+        "mcu-movie-candidate-plan",
+        help="Build a readonly MV3 search plan for one Infinity Saga movie",
+    )
+    mcu_candidate_parser.add_argument("--audit-report", required=True, help="JSON report from mcu-movie-audit")
+    mcu_candidate_parser.add_argument("--order", type=int, required=True, help="Infinity Saga theatrical order, 1 through 23")
+    mcu_candidate_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    mcu_candidate_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
+
+    mcu_strm_verify_parser = subcommands.add_parser(
+        "mcu-movie-strm-verify",
+        help="Verify exactly one Infinity Saga movie STRM without exposing its redirect URL",
+    )
+    mcu_strm_verify_parser.add_argument("--order", type=int, required=True, help="Infinity Saga theatrical order, 1 through 23")
+    mcu_strm_verify_parser.add_argument("--strm-root", required=True, help="Local/DSM STRM-side movie root")
+    mcu_strm_verify_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    mcu_strm_verify_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
+
+    mcu_ingest_parser = subcommands.add_parser(
+        "mcu-movie-ingest-run",
+        help="Preview or run one approval-gated MCU movie receive, subtitle audit, and organize flow",
+    )
+    mcu_ingest_parser.add_argument("--env-file", required=True, help="Local env file; never commit real values")
+    mcu_ingest_parser.add_argument("--plan", required=True, help="JSON report from mcu-movie-candidate-plan")
+    mcu_ingest_parser.add_argument("--keyword", default="", help="Override the first planned MV3 search keyword")
+    mcu_ingest_parser.add_argument("--selection-index", type=int, default=1, help="1-based MV3 resource search result")
+    mcu_ingest_parser.add_argument("--browse-index", type=int, default=1, help="1-based feature video in the share preview")
+    mcu_ingest_parser.add_argument("--expected-resource-title", default="", help="Optional exact MV3 resource title safety check")
+    mcu_ingest_parser.add_argument("--channel", action="append", default=[], help="Optional legacy MV3 3.x search channel; mutually exclusive with --engine")
+    mcu_ingest_parser.add_argument("--engine", action="append", default=[], help="Optional Muvyo v4 search engine; can be repeated; mutually exclusive with --channel")
+    mcu_ingest_parser.add_argument("--drive-type", default="", help="Optional cloud drive type filter (case-insensitive)")
+    mcu_ingest_parser.add_argument("--staging-root", default="/未整理/MCU", help="Isolated MCU staging root")
+    mcu_ingest_parser.add_argument("--target-dir", default="/已整理", help="MV3 organize root")
+    mcu_ingest_parser.add_argument("--strm-dir", default="/strm", help="MV3 STRM root")
+    mcu_ingest_parser.add_argument("--storage", default="115-default", help="MV3 cloud storage slug")
+    mcu_ingest_parser.add_argument("--probe-bin", default="", help="ffprobe or mediainfo wrapper used against MV3 302 URLs")
+    mcu_ingest_parser.add_argument("--probe-timeout", type=int, default=45, help="Per-video media probe timeout")
+    mcu_ingest_parser.add_argument("--timeout", type=int, default=180, help="Per-provider request timeout")
+    mcu_ingest_parser.add_argument("--approve-receive", action="store_true", help="Approve receiving exactly one selected feature into staging")
+    mcu_ingest_parser.add_argument("--approve-organize", action="store_true", help="Approve organize/STRM only after the required subtitle gate passes")
+    mcu_ingest_parser.add_argument("--resume-staging", action="store_true", help="Skip share receive and resume from the deterministic staging path")
+    mcu_ingest_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    mcu_ingest_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
+
+    emby_mcu_merge_parser = subcommands.add_parser(
+        "emby-mcu-movie-merge-versions",
+        help="Preview or merge one existing MCU movie with its verified STRM version",
+    )
+    emby_mcu_merge_parser.add_argument("--env-file", required=True, help="Local env file; never commit real values")
+    emby_mcu_merge_parser.add_argument("--tmdb-id", type=int, required=True, help="Expected Infinity Saga TMDB movie ID")
+    emby_mcu_merge_parser.add_argument("--user-id", required=True, help="Emby user used to verify one canonical poster and playback versions")
+    emby_mcu_merge_parser.add_argument("--existing-item-id", required=True, help="Existing Emby movie item ID kept as the first version")
+    emby_mcu_merge_parser.add_argument("--strm-item-id", required=True, help="Verified STRM-side Emby movie item ID kept as the second version")
+    emby_mcu_merge_parser.add_argument("--timeout", type=int, default=20, help="Per-request timeout in seconds")
+    emby_mcu_merge_parser.add_argument("--approve-merge", action="store_true", help="Approve the Emby multi-version merge after readonly checks pass")
+    emby_mcu_merge_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    emby_mcu_merge_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
+
+    emby_mcu_playlist_parser = subcommands.add_parser(
+        "emby-mcu-playlist-sync",
+        help="Preview or sync the verified Infinity Saga movies into theatrical release order",
+    )
+    emby_mcu_playlist_parser.add_argument("--env-file", required=True, help="Local env file; never commit real values")
+    emby_mcu_playlist_parser.add_argument("--user-id", required=True, help="Emby user ID that owns the playlist")
+    emby_mcu_playlist_parser.add_argument(
+        "--verified-tmdb-id",
+        action="append",
+        type=int,
+        required=True,
+        help="Verified MCU movie TMDB ID to include; can be repeated",
+    )
+    emby_mcu_playlist_parser.add_argument("--timeout", type=int, default=20, help="Per-request timeout in seconds")
+    emby_mcu_playlist_parser.add_argument("--approve-sync", action="store_true", help="Approve creation or mutation of only the managed MCU playlist")
+    emby_mcu_playlist_parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    emby_mcu_playlist_parser.add_argument("--output", default=None, help="Write report to file instead of stdout")
+
     return parser
 
 
@@ -1895,14 +2015,49 @@ def _share_search_keywords(item: Dict[str, object]) -> List[str]:
     return search_keywords_for_item(item, limit=8)
 
 
+def _config_mv3_auth_scheme(config: object) -> str:
+    return str(getattr(config, "mv3_auth_scheme", "") or "x-api-key")
+
+
+def _search_mv3_resources_compat(
+    mv3_base_url: str,
+    mv3_token: str,
+    keyword: str,
+    *,
+    channels: List[str],
+    engines: List[str],
+    drive_type: str,
+    timeout: int,
+    auth_scheme: str,
+) -> Dict[str, object]:
+    kwargs: Dict[str, object] = {
+        "channels": channels,
+        "timeout": timeout,
+    }
+    if engines:
+        kwargs["engines"] = engines
+    if drive_type:
+        kwargs["drive_type"] = drive_type
+    if auth_scheme != "x-api-key":
+        kwargs["auth_scheme"] = auth_scheme
+    return search_mv3_resources(mv3_base_url, mv3_token, keyword, **kwargs)
+
+
 def _combined_mv3_search_report(
     mv3_base_url: str,
     mv3_token: str,
     keywords: Sequence[str],
     channels: Optional[List[str]] = None,
+    engines: Optional[List[str]] = None,
+    drive_type: str = "",
     timeout: int = 60,
+    auth_scheme: str = "x-api-key",
     progress: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, object]:
+    clean_channels = [str(item).strip() for item in (channels or []) if str(item).strip()]
+    clean_engines = [str(item).strip() for item in (engines or []) if str(item).strip()]
+    if clean_channels and clean_engines:
+        raise ValueError("search_channel_and_engine_mutually_exclusive")
     keyword_reports: List[Dict[str, object]] = []
     merged_items: List[Dict[str, object]] = []
     seen = set()
@@ -1912,17 +2067,52 @@ def _combined_mv3_search_report(
             continue
         if progress:
             progress(f"searching keyword: {keyword}")
-        report = search_mv3_resources(mv3_base_url, mv3_token, keyword, channels=channels or [], timeout=timeout)
+        report = _search_mv3_resources_compat(
+            mv3_base_url,
+            mv3_token,
+            keyword,
+            channels=clean_channels,
+            engines=clean_engines,
+            drive_type=drive_type,
+            timeout=timeout,
+            auth_scheme=auth_scheme,
+        )
         if progress:
             progress(f"searched keyword: {keyword} ok={bool(report.get('ok'))} results={int(report.get('result_count') or 0)}")
-        keyword_reports.append(_keyword_search_summary(keyword, report, channels or [], fallback=False, fallback_reason=""))
-        _merge_search_items(merged_items, seen, report, keyword)
-        if _should_retry_with_fallback(report, channels or []):
+        keyword_reports.append(
+            _keyword_search_summary(
+                keyword,
+                report,
+                clean_channels,
+                engines=clean_engines,
+                drive_type=drive_type,
+                fallback=False,
+                fallback_reason="",
+            )
+        )
+        _merge_search_items(
+            merged_items,
+            seen,
+            report,
+            keyword,
+            effective_channels=clean_channels,
+            effective_engines=clean_engines,
+        )
+        if _should_retry_with_fallback(report, clean_channels, clean_engines):
             for fallback_channel in DEFAULT_SHARE_SEARCH_FALLBACK_CHANNELS:
                 fallback_channels = [fallback_channel]
                 if progress:
                     progress(f"retrying keyword via fallback channel {fallback_channel}: {keyword}")
-                fallback_report = search_mv3_resources(mv3_base_url, mv3_token, keyword, channels=fallback_channels, timeout=timeout)
+                fallback_report = _search_mv3_resources_compat(
+                    mv3_base_url,
+                    mv3_token,
+                    keyword,
+                    channels=fallback_channels,
+                    engines=[],
+                    drive_type=drive_type,
+                    timeout=timeout,
+                    auth_scheme=auth_scheme,
+                )
                 if progress:
                     progress(
                         f"retried keyword via fallback channel {fallback_channel}: {keyword} "
@@ -1933,14 +2123,37 @@ def _combined_mv3_search_report(
                         keyword,
                         fallback_report,
                         fallback_channels,
+                        engines=[],
+                        drive_type=drive_type,
                         fallback=True,
                         fallback_reason="initial_search_timeout",
                     )
                 )
-                _merge_search_items(merged_items, seen, fallback_report, keyword)
+                _merge_search_items(
+                    merged_items,
+                    seen,
+                    fallback_report,
+                    keyword,
+                    effective_channels=fallback_channels,
+                    effective_engines=[],
+                )
+    effective_report_channels = list(clean_channels)
+    if not effective_report_channels and not clean_engines:
+        fallback_used = [
+            ch
+            for kr in keyword_reports
+            if kr.get("ok") and kr.get("fallback")
+            for ch in (kr.get("channels") if isinstance(kr.get("channels"), list) else [])
+            if str(ch)
+        ]
+        if fallback_used and not any(kr.get("ok") and not kr.get("fallback") for kr in keyword_reports):
+            effective_report_channels = list(dict.fromkeys(str(ch) for ch in fallback_used))
     return {
         "ok": any(report.get("ok") for report in keyword_reports),
         "result_count": len(merged_items),
+        "channels": effective_report_channels,
+        "engines": clean_engines,
+        "drive_type": drive_type,
         "items": merged_items,
         "keywords": [report["keyword"] for report in keyword_reports],
         "keyword_reports": keyword_reports,
@@ -1953,6 +2166,8 @@ def _keyword_search_summary(
     report: Dict[str, object],
     channels: Sequence[str],
     *,
+    engines: Sequence[str] = (),
+    drive_type: str = "",
     fallback: bool,
     fallback_reason: str,
 ) -> Dict[str, object]:
@@ -1962,6 +2177,8 @@ def _keyword_search_summary(
         "result_count": int(report.get("result_count") or 0),
         "status": int(report.get("status") or 0),
         "channels": [str(channel) for channel in channels if str(channel)],
+        "engines": [str(engine) for engine in engines if str(engine)],
+        "drive_type": drive_type,
         "fallback": fallback,
         "fallback_reason": fallback_reason,
         "error_type": str(report.get("error_type") or ""),
@@ -1975,6 +2192,9 @@ def _merge_search_items(
     seen: set[tuple[str, str, str]],
     report: Dict[str, object],
     keyword: str,
+    *,
+    effective_channels: Sequence[str] = (),
+    effective_engines: Sequence[str] = (),
 ) -> None:
     for row in report.get("items", []) if isinstance(report.get("items"), list) else []:
         if not isinstance(row, dict):
@@ -1985,11 +2205,19 @@ def _merge_search_items(
         seen.add(key)
         merged = dict(row)
         merged["search_keyword"] = keyword
+        if effective_engines:
+            merged["engines"] = [str(item) for item in effective_engines if str(item)]
+        elif effective_channels:
+            merged["search_channels"] = [str(item) for item in effective_channels if str(item)]
         merged_items.append(merged)
 
 
-def _should_retry_with_fallback(report: Dict[str, object], channels: Sequence[str]) -> bool:
-    if channels or bool(report.get("ok")):
+def _should_retry_with_fallback(
+    report: Dict[str, object],
+    channels: Sequence[str],
+    engines: Sequence[str] = (),
+) -> bool:
+    if channels or engines or bool(report.get("ok")) or bool(report.get("is_v4_response")):
         return False
     return str(report.get("error_type") or "") == "TimeoutError"
 
@@ -2131,6 +2359,129 @@ def stored_series_as_dict(series: StoredSeries):
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "channel", None) and getattr(args, "engine", None):
+        parser.error("search_channel_and_engine_mutually_exclusive: --channel and --engine cannot be combined")
+
+    if args.command == "mcu-movie-audit":
+        cloud_report = load_mcu_cloud_report(args.cloud_report)
+        probe_reports = []
+        for probe_path in args.probe_report:
+            probe_report = load_optional_json_report(probe_path)
+            if not isinstance(probe_report, dict):
+                parser.error("probe report must be a JSON object")
+            probe_reports.append(probe_report)
+        report = audit_mcu_cloud_report(
+            cloud_report,
+            probe_reports=probe_reports,
+            verified_emby_tmdb_ids=args.verified_emby_tmdb_id,
+        )
+        rendered = render_mcu_movie_report(report, args.format)
+        if args.output:
+            _write_text_output(args.output, rendered)
+        else:
+            print(rendered)
+        return 0 if report.get("ok") else 1
+
+    if args.command == "mcu-movie-candidate-plan":
+        audit_report = load_optional_json_report(args.audit_report)
+        if not isinstance(audit_report, dict):
+            parser.error("audit report must be a JSON object")
+        try:
+            report = build_mcu_candidate_plan(audit_report, order=args.order)
+        except ValueError as exc:
+            parser.error(str(exc))
+        rendered = render_mcu_candidate_plan(report, args.format)
+        if args.output:
+            _write_text_output(args.output, rendered)
+        else:
+            print(rendered)
+        return 0
+
+    if args.command == "mcu-movie-strm-verify":
+        report = verify_mcu_movie_strm(order=args.order, strm_root=args.strm_root)
+        rendered = render_mcu_movie_strm_verification(report, args.format)
+        if args.output:
+            _write_text_output(args.output, rendered)
+        else:
+            print(rendered)
+        return 0 if report.get("ok") else 1
+
+    if args.command == "mcu-movie-ingest-run":
+        config = config_from_env(args.env_file, [])
+        if not config.mv3_base_url or not config.mv3_token:
+            parser.error("mcu-movie-ingest-run requires MV3_BASE_URL and MV3_API_TOKEN")
+        plan = load_optional_json_report(args.plan)
+        if not isinstance(plan, dict):
+            parser.error("candidate plan must be a JSON object")
+        report = run_mcu_movie_ingest(
+            plan,
+            mv3_base_url=config.mv3_base_url,
+            mv3_token=config.mv3_token,
+            mv3_auth_scheme=_config_mv3_auth_scheme(config),
+            keyword=args.keyword,
+            selection_index=args.selection_index,
+            browse_index=args.browse_index,
+            expected_resource_title=args.expected_resource_title,
+            channels=args.channel,
+            engines=args.engine,
+            drive_type=args.drive_type,
+            staging_root=args.staging_root,
+            target_dir=args.target_dir,
+            strm_dir=args.strm_dir,
+            storage=args.storage,
+            probe_binary=args.probe_bin,
+            probe_timeout=args.probe_timeout,
+            approve_receive=args.approve_receive,
+            approve_organize=args.approve_organize,
+            resume_staging=args.resume_staging,
+            timeout=args.timeout,
+        )
+        rendered = render_mcu_movie_ingest_report(report, args.format)
+        if args.output:
+            _write_text_output(args.output, rendered)
+        else:
+            print(rendered)
+        return 0 if report.get("ok") else 1
+
+    if args.command == "emby-mcu-movie-merge-versions":
+        config = config_from_env(args.env_file, [])
+        if not config.emby_base_url or not config.emby_key:
+            parser.error("emby-mcu-movie-merge-versions requires EMBY_BASE_URL and EMBY_API_KEY")
+        report = merge_emby_movie_versions(
+            config.emby_base_url,
+            config.emby_key,
+            tmdb_id=args.tmdb_id,
+            user_id=args.user_id,
+            existing_item_id=args.existing_item_id,
+            strm_item_id=args.strm_item_id,
+            approve_merge=args.approve_merge,
+            timeout=args.timeout,
+        )
+        rendered = render_emby_movie_versions_report(report, args.format)
+        if args.output:
+            _write_text_output(args.output, rendered)
+        else:
+            print(rendered)
+        return 0 if report.get("ok") else 1
+
+    if args.command == "emby-mcu-playlist-sync":
+        config = config_from_env(args.env_file, [])
+        if not config.emby_base_url or not config.emby_key:
+            parser.error("emby-mcu-playlist-sync requires EMBY_BASE_URL and EMBY_API_KEY")
+        report = sync_mcu_infinity_saga_playlist(
+            config.emby_base_url,
+            config.emby_key,
+            user_id=args.user_id,
+            verified_tmdb_ids=args.verified_tmdb_id,
+            approve_sync=args.approve_sync,
+            timeout=args.timeout,
+        )
+        rendered = render_emby_mcu_playlist_report(report, args.format)
+        if args.output:
+            _write_text_output(args.output, rendered)
+        else:
+            print(rendered)
+        return 0 if report.get("ok") else 1
 
     if args.command == "scan":
         config = config_from_env(args.env_file, args.media_root)
@@ -2289,6 +2640,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             forbidden_target_prefixes=args.forbidden_target_prefix,
             mv3_base_url=config.mv3_base_url,
             mv3_token=config.mv3_token,
+            mv3_auth_scheme=_config_mv3_auth_scheme(config),
             cloud_media_path=args.cloud_media_path,
             cloud_media_folder_id=args.cloud_media_folder_id,
             cloud_media_storage=args.cloud_media_storage,
@@ -2341,6 +2693,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             path_aliases=config.path_aliases,
             mv3_base_url=config.mv3_base_url,
             mv3_token=config.mv3_token,
+            mv3_auth_scheme=_config_mv3_auth_scheme(config),
             timeout=args.timeout,
         )
         rendered = render_qb_orphan_torrent_cleanup(report, args.format)
@@ -2378,6 +2731,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             forbidden_target_prefixes=args.forbidden_target_prefix,
             mv3_base_url=config.mv3_base_url,
             mv3_token=config.mv3_token,
+            mv3_auth_scheme=_config_mv3_auth_scheme(config),
             cloud_media_path=args.cloud_media_path,
             cloud_media_folder_id=args.cloud_media_folder_id,
             cloud_media_storage=args.cloud_media_storage,
@@ -2579,6 +2933,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             forbidden_target_prefixes=args.forbidden_target_prefix,
             mv3_base_url=config.mv3_base_url,
             mv3_token=config.mv3_token,
+            mv3_auth_scheme=_config_mv3_auth_scheme(config),
             cloud_media_path=args.cloud_media_path,
             cloud_media_folder_id=args.cloud_media_folder_id,
             cloud_media_storage=args.cloud_media_storage,
@@ -2620,6 +2975,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             path_aliases=config.path_aliases,
             mv3_base_url=config.mv3_base_url,
             mv3_token=config.mv3_token,
+            mv3_auth_scheme=_config_mv3_auth_scheme(config),
             timeout=args.timeout,
         )
         rendered = render_cloud_hlink_cleanup(report, args.format)
@@ -2649,6 +3005,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             forbidden_target_prefixes=args.forbidden_target_prefix,
             mv3_base_url=config.mv3_base_url,
             mv3_token=config.mv3_token,
+            mv3_auth_scheme=_config_mv3_auth_scheme(config),
             cloud_media_path=args.cloud_media_path,
             cloud_media_folder_id=args.cloud_media_folder_id,
             cloud_media_storage=args.cloud_media_storage,
@@ -2696,6 +3053,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             path_aliases=config.path_aliases,
             mv3_base_url=config.mv3_base_url,
             mv3_token=config.mv3_token,
+            mv3_auth_scheme=_config_mv3_auth_scheme(config),
             timeout=args.timeout,
         )
         rendered = render_cloud_hlink_cleanup(report, args.format)
@@ -2723,6 +3081,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             forbidden_target_prefixes=args.forbidden_target_prefix,
             mv3_base_url=config.mv3_base_url,
             mv3_token=config.mv3_token,
+            mv3_auth_scheme=_config_mv3_auth_scheme(config),
             cloud_media_path=args.cloud_media_path,
             cloud_media_folder_id=args.cloud_media_folder_id,
             cloud_media_storage=args.cloud_media_storage,
@@ -2768,6 +3127,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             path_aliases=config.path_aliases,
             mv3_base_url=config.mv3_base_url,
             mv3_token=config.mv3_token,
+            mv3_auth_scheme=_config_mv3_auth_scheme(config),
             timeout=args.timeout,
         )
         rendered = render_cloud_hlink_cleanup(report, args.format)
@@ -2797,6 +3157,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             forbidden_target_prefixes=args.forbidden_target_prefix,
             mv3_base_url=config.mv3_base_url,
             mv3_token=config.mv3_token,
+            mv3_auth_scheme=_config_mv3_auth_scheme(config),
             cloud_media_path=args.cloud_media_path,
             cloud_media_folder_id=args.cloud_media_folder_id,
             cloud_media_storage=args.cloud_media_storage,
@@ -2833,6 +3194,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             path_aliases=config.path_aliases,
             mv3_base_url=config.mv3_base_url,
             mv3_token=config.mv3_token,
+            mv3_auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_cloud_hlink_cleanup(report, args.format)
         if args.output:
@@ -2858,6 +3220,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             forbidden_target_prefixes=args.forbidden_target_prefix,
             mv3_base_url=config.mv3_base_url,
             mv3_token=config.mv3_token,
+            mv3_auth_scheme=_config_mv3_auth_scheme(config),
             cloud_media_path=args.cloud_media_path,
             cloud_media_folder_id=args.cloud_media_folder_id,
             cloud_media_storage=args.cloud_media_storage,
@@ -2899,6 +3262,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             path_aliases=config.path_aliases,
             mv3_base_url=config.mv3_base_url,
             mv3_token=config.mv3_token,
+            mv3_auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_cloud_hlink_cleanup(report, args.format)
         if args.output:
@@ -2927,6 +3291,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             forbidden_target_prefixes=args.forbidden_target_prefix,
             mv3_base_url=config.mv3_base_url,
             mv3_token=config.mv3_token,
+            mv3_auth_scheme=_config_mv3_auth_scheme(config),
             cloud_media_path=args.cloud_media_path,
             cloud_media_folder_id=args.cloud_media_folder_id,
             cloud_media_storage=args.cloud_media_storage,
@@ -2963,6 +3328,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             path_aliases=config.path_aliases,
             mv3_base_url=config.mv3_base_url,
             mv3_token=config.mv3_token,
+            mv3_auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_cloud_hlink_cleanup(report, args.format)
         if args.output:
@@ -3050,6 +3416,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             probe_binary=args.probe_bin,
             probe_timeout=args.probe_timeout,
             embedded_subtitle_policy=args.embedded_subtitle_policy,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_cloud_embedded_subtitle_audit(report, args.format)
         if args.output:
@@ -3780,8 +4147,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             base_url=config.mv3_base_url if config else "",
             token=config.mv3_token if config else "",
             channels=args.channel,
+            engines=args.engine,
+            drive_type=args.drive_type,
             storage=args.storage,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config) if config else "x-api-key",
             preview_output_dir=args.preview_output_dir,
             max_nested_depth=args.max_nested_depth,
             max_preview_size_delta=args.max_preview_size_delta,
@@ -4022,6 +4392,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             share_search_offset=args.share_search_offset,
             share_search_max_candidates=args.share_search_max_candidates,
             share_search_channels=args.channel,
+            share_search_engines=args.engine,
+            share_search_drive_type=args.drive_type,
             share_search_timeout=args.share_search_timeout,
             execute_preview=args.execute_preview,
             preview_limit=args.preview_limit,
@@ -4135,6 +4507,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             priority=args.priority,
             expected_title=args.expected_title,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_offline_add_report(report, args.format)
         if args.output:
@@ -4156,6 +4529,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             args.target_path,
             storage=storage,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_ensure_path_report(report, args.format)
         if args.output:
@@ -4177,6 +4551,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             target_path=args.target_path,
             storage=storage,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_offline_status_report(report, args.format)
         if args.output:
@@ -4196,6 +4571,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             priorities=args.priority,
             storage=args.storage,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_offline_manifest_status_report(report, args.format)
         if args.output:
@@ -4213,7 +4589,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             config.mv3_token,
             args.keyword,
             channels=args.channel,
+            engines=args.engine,
+            drive_type=args.drive_type,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_resource_search_report(report, args.format)
         if args.output:
@@ -4263,7 +4642,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 config.mv3_token,
                 _share_search_keywords(item),
                 channels=args.channel,
+                engines=args.engine,
+                drive_type=args.drive_type,
                 timeout=args.timeout,
+                auth_scheme=_config_mv3_auth_scheme(config),
                 progress=lambda message, item_title=title: print(f"[{item_title}] {message}", flush=True),
             )
             if checkpoint_path and args.checkpoint_each:
@@ -4292,6 +4674,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             limit=args.limit,
             max_candidates=args.max_candidates,
             offset=args.offset,
+            drive_type=args.drive_type,
+            engines=args.engine,
         )
         if checkpoint_path and not args.checkpoint_each:
             _write_text_output(checkpoint_path, render_mv3_share_search_plan(plan, args.format))
@@ -4318,10 +4702,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             expected_episode_max=args.expected_episode_max,
             expected_episodes=_parse_int_list_args(args.expected_episode),
             channels=args.channel,
+            engines=args.engine,
+            drive_type=args.drive_type,
             expected_title_contains=args.expected_title_contains,
             expected_resource_title=args.expected_resource_title,
             storage=args.storage,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_share_preview_report(report, args.format)
         if args.output:
@@ -4351,11 +4738,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             expected_episode_min=args.expected_episode_min,
             expected_episode_max=args.expected_episode_max,
             channels=args.channel,
+            engines=args.engine,
+            drive_type=args.drive_type,
             expected_title_contains=args.expected_title_contains,
             expected_resource_title=args.expected_resource_title,
             target_path=args.target_path,
             storage=args.storage,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_share_receive_report(report, args.format)
         if args.output:
@@ -4377,6 +4767,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             is_cloud_source=not args.local_source,
             is_dir=not args.file,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_organize_scan_report(report, args.format)
         if args.output:
@@ -4410,6 +4801,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             background=args.background,
             source_path_override=args.source_path_override,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_organize_transfer_report(report, args.format)
         if args.output:
@@ -4442,6 +4834,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             is_cloud_target=not args.local_target,
             background=args.background,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_organize_transfer_report(report, args.format)
         if args.output:
@@ -4473,6 +4866,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             background=args.background,
             dry_run=not args.approve_transfer,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_organize_transfer_report(report, args.format)
         if args.output:
@@ -4508,6 +4902,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             approve_stage_copy=args.approve_stage_copy,
             approve_transfer=args.approve_transfer,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_organize_transfer_report(report, args.format)
         if args.output:
@@ -4538,6 +4933,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             template=args.template,
             allow_organize=args.allow_organize,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_strm_generate_report(report, args.format)
         if args.output:
@@ -4562,6 +4958,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             page=args.page,
             page_size=args.page_size,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_strm_records_report(report, args.format)
         if args.output:
@@ -4592,6 +4989,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             keyword=args.keyword,
             overwrite=args.overwrite,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_strm_records_materialize_report(report, args.format)
         if args.output:
@@ -4621,6 +5019,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             keyword=args.keyword,
             strm_dir=args.strm_dir,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_strm_records_redirect_report(report, args.format)
         if args.output:
@@ -4672,6 +5071,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             config.mv3_token,
             record_ids=record_ids,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_strm_records_regenerate_report(report, args.format)
         if args.output:
@@ -4692,6 +5092,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             storage=args.storage,
             limit=args.limit,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_cloud_browse_report(report, args.format)
         if args.output:
@@ -4717,6 +5118,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             limit=args.limit,
             timeout=args.timeout,
             approve_move=args.approve_move,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_received_season_normalize_report(report, args.format)
         if args.output:
@@ -4736,6 +5138,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             cid=args.cid,
             storage=args.storage,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_cloud_search_report(report, args.format)
         if args.output:
@@ -4771,6 +5174,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             storage=args.storage,
             timeout=args.timeout,
             checkpoint_callback=write_cloud_search_checkpoint,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         if checkpoint_path and not args.checkpoint_each:
             _write_text_output(checkpoint_path, render_mv3_cloud_search_plan_report(report, args.format))
@@ -4796,6 +5200,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             storage=args.storage,
             browse_limit=args.browse_limit,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_cloud_index_plan_report(report, args.format)
         if args.output:
@@ -4818,6 +5223,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             max_depth=args.max_depth,
             timeout=args.timeout,
             require_subtitle_sidecars=args.require_subtitle_sidecars,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_cloud_media_sidecar_verify_report(report, args.format)
         if args.output:
@@ -4843,6 +5249,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             timeout=args.timeout,
             require_subtitle_sidecars=args.require_subtitle_sidecars,
             include_all=args.include_all,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_cloud_media_sidecar_batch_verify_report(report, args.format)
         if args.output:
@@ -4868,6 +5275,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             timeout=args.timeout,
             approve_delete=args.approve_delete,
             expected_delete_count=args.expected_delete_count,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_cloud_media_sidecar_cleanup_report(report, args.format)
         if args.output:
@@ -4894,6 +5302,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             timeout=args.timeout,
             approve_delete=args.approve_delete,
             expected_delete_count=args.expected_delete_count,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_cloud_duplicate_video_cleanup_report(report, args.format)
         if args.output:
@@ -4920,6 +5329,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             approve_delete_empty=args.approve_delete_empty,
             limit=args.limit,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_wrong_root_repair_report(report, args.format)
         if args.output:
@@ -4948,6 +5358,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             approve_repair=args.approve_repair,
             limit=args.limit,
             timeout=args.timeout,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_wrong_root_direct_season_pair_repair_report(report, args.format)
         if args.output:
@@ -4958,7 +5369,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "mv3-check":
         config = config_from_env(args.env_file, [])
-        report = probe_mv3(config.mv3_base_url, config.mv3_token, paths=args.path or None)
+        report = probe_mv3(config.mv3_base_url, config.mv3_token, paths=args.path or None, auth_scheme=_config_mv3_auth_scheme(config))
         rendered = render_mv3_probe_report(report, args.format)
         if args.output:
             _write_text_output(args.output, rendered)
@@ -4968,7 +5379,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "mv3-capabilities":
         config = config_from_env(args.env_file, [])
-        report = inspect_mv3_capabilities(config.mv3_base_url, config.mv3_token, include_all=args.include_all)
+        report = inspect_mv3_capabilities(config.mv3_base_url, config.mv3_token, include_all=args.include_all, auth_scheme=_config_mv3_auth_scheme(config))
         rendered = render_mv3_capabilities_report(report, args.format)
         if args.output:
             _write_text_output(args.output, rendered)
@@ -4984,6 +5395,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             paths=args.path or None,
             timeout=args.timeout,
             retry_failed_once=args.retry_failed_once,
+            auth_scheme=_config_mv3_auth_scheme(config),
         )
         rendered = render_mv3_instances_report(report, args.format)
         if args.output:
@@ -5004,6 +5416,7 @@ def _execute_mv3_offline_add_one(
     priority: int,
     expected_title: str,
     timeout: int = 30,
+    auth_scheme: str = "x-api-key",
 ):
     if not isinstance(manifest, dict):
         raise SystemExit("manifest must be a JSON object")
@@ -5035,6 +5448,7 @@ def _execute_mv3_offline_add_one(
         storage=storage,
         wp_path=destination,
         timeout=timeout,
+        auth_scheme=auth_scheme,
     )
     result["selection"] = {
         "priority": priority,

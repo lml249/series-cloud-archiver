@@ -15,9 +15,21 @@ from .cleanup_verify import ProbeRunner, audit_embedded_subtitle_targets, rewrit
 from .path_safety import looks_like_strm_side_path
 
 
-DEFAULT_PROBE_PATHS = ["/", "/api", "/api/v1", "/openapi.json", "/api/v1/openapi.json", "/api/v1/config"]
+DEFAULT_PROBE_PATHS = [
+    "/api/v1/system/health",
+    "/api/v1/system/info",
+    "/",
+    "/api",
+    "/api/v1",
+    "/openapi.json",
+    "/api/v1/openapi.json",
+    "/api/v1/config",
+]
 DEFAULT_INSTANCE_PATHS = [
+    "/api/v1/system/health",
     "/api/v1/cloud-drive/instances",
+    "/api/v1/share-transfer/drives",
+    "/api/v1/resource-search/search-modes",
     "/api/v1/media-transfer/instances",
     "/api/v1/media-transfer/status",
     "/api/v1/media-transfer/records?page=1&page_size=5",
@@ -28,9 +40,17 @@ DEFAULT_INSTANCE_PATHS = [
     "/api/v1/files/115/offline/quota",
     "/api/v1/files/115/offline/tasks",
 ]
+NATIVE_V4_CAPABILITY_PATHS = [
+    ("/api/v1/system/health", "System health and version"),
+    ("/api/v1/system/info", "System runtime info"),
+    ("/api/v1/cloud-drive/instances", "Configured cloud drive instances"),
+    ("/api/v1/share-transfer/drives", "Supported share-transfer drives"),
+    ("/api/v1/resource-search/search-modes", "Available resource search modes"),
+    ("/api/v1/strm/config", "STRM configuration"),
+]
 SENSITIVE_METHOD_HINTS = ("delete", "remove", "transfer", "save", "move", "rename", "strm", "download")
 SENSITIVE_KEY_RE = re.compile(
-    r"(^pc$|^uid$|^fuuid$|token|cookie|password|passwd|secret|authorization|api[_-]?key|access[_-]?key|refresh|pick[_-]?code|pickcode|receive[_-]?code|share[_-]?code|sign|credential|user[_-]?id|user[_-]?name|phone|email|vip)",
+    r"(^pc$|^uid$|^fuuid$|^pwd$|^share_?id$|token|cookie|password|passwd|secret|authorization|api[_-]?key|access[_-]?key|refresh|pick[_-]?code|pickcode|receive[_-]?code|share[_-]?code|sign|credential|user[_-]?id|user[_-]?name|phone|email|vip)",
     re.IGNORECASE,
 )
 SENSITIVE_URL_KEY_RE = re.compile(
@@ -114,16 +134,22 @@ DEFAULT_ORGANIZE_EXCLUDE_EXTENSIONS = sorted(METADATA_SIDECAR_EXTENSIONS)
 
 
 class MV3Client:
-    def __init__(self, base_url: str, token: str = "", timeout: int = 10) -> None:
+    def __init__(self, base_url: str, token: str = "", timeout: int = 10, auth_scheme: str = "x-api-key") -> None:
+        if auth_scheme not in {"x-api-key", "bearer"}:
+            raise ValueError("unsupported MV3 authentication scheme")
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.timeout = timeout
+        self.auth_scheme = auth_scheme
 
     def get(self, path: str) -> Tuple[int, Dict[str, str], bytes]:
         url = self._url(path)
         headers = {"Accept": "application/json"}
         if self.token:
-            headers["X-API-Key"] = self.token
+            if self.auth_scheme == "bearer":
+                headers["Authorization"] = f"Bearer {self.token}"
+            else:
+                headers["X-API-Key"] = self.token
         request = urllib.request.Request(url, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
@@ -135,7 +161,10 @@ class MV3Client:
         url = self._url(path)
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
         if self.token:
-            headers["X-API-Key"] = self.token
+            if self.auth_scheme == "bearer":
+                headers["Authorization"] = f"Bearer {self.token}"
+            else:
+                headers["X-API-Key"] = self.token
         request = urllib.request.Request(
             url,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -160,6 +189,7 @@ def add_mv3_offline_task(
     wp_path: str = "",
     wp_path_id: str = "",
     timeout: int = 30,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     clean_urls = [url.strip() for url in magnet_urls if url.strip()]
     body: Dict[str, object] = {"urls": "\n".join(clean_urls)}
@@ -170,7 +200,7 @@ def add_mv3_offline_task(
     if wp_path_id:
         body["wp_path_id"] = wp_path_id
 
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     status, headers, response_body = client.post_json("/api/v1/files/115/offline/add", body)
     text = response_body.decode("utf-8", "replace")
     parsed = _parse_json(text)
@@ -197,12 +227,13 @@ def ensure_mv3_115_path(
     target_path: str,
     storage: str = "",
     timeout: int = 30,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     segments = [segment for segment in target_path.strip("/").split("/") if segment]
     if not segments:
         raise ValueError("target_path must contain at least one segment")
 
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     parent_id = "0"
     current_path = ""
     steps = []
@@ -275,8 +306,9 @@ def check_mv3_offline_task(
     target_path: str = "",
     storage: str = "",
     timeout: int = 30,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     query = urllib.parse.urlencode({"storage": storage}) if storage else ""
     tasks_path = "/api/v1/files/115/offline/tasks" + (f"?{query}" if query else "")
     task_status, task_headers, task_body = client.get(tasks_path)
@@ -324,6 +356,7 @@ def check_mv3_offline_manifest_status(
     priorities: Optional[List[int]] = None,
     storage: str = "",
     timeout: int = 30,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     if not isinstance(manifest, dict):
         raise ValueError("manifest must be a JSON object")
@@ -340,7 +373,7 @@ def check_mv3_offline_manifest_status(
     context = manifest.get("mv3_context") if isinstance(manifest.get("mv3_context"), dict) else {}
     effective_storage = storage or str(context.get("cloud_drive_slug") or "") or "115-default"
 
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     query = urllib.parse.urlencode({"storage": effective_storage}) if effective_storage else ""
     tasks_path = "/api/v1/files/115/offline/tasks" + (f"?{query}" if query else "")
     task_status, task_headers, task_body = client.get(tasks_path)
@@ -413,8 +446,9 @@ def browse_mv3_cloud_folder(
     storage: str = "115-default",
     limit: int = 1150,
     timeout: int = 60,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     warnings: List[str] = []
     normalized_path = _normalize_cloud_path(path) if path else ""
     folder_id = str(folder_id or "")
@@ -502,10 +536,11 @@ def audit_mv3_cloud_embedded_subtitles(
     probe_timeout: int = 45,
     probe_runner: Optional[ProbeRunner] = None,
     embedded_subtitle_policy: str = "required",
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     warnings: List[str] = []
     blockers: List[str] = []
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     normalized_path = _normalize_cloud_path(path) if path else ""
     folder_id = str(folder_id or "")
     if not normalized_path and not folder_id:
@@ -535,13 +570,69 @@ def audit_mv3_cloud_embedded_subtitles(
 
     video_rows = [row for row in rows if _cloud_item_kind(row) == "file" and _cloud_item_media_kind(row) == "video"]
     targets: List[Dict[str, object]] = []
+    strm_url_route_unsupported = False
+    strm_url_route_supported_seen = False
+    strm_url_resolved_count = 0
+    redirect_fallback_count = 0
+    strm_url_failed_count = 0
     for row in video_rows:
         name = _cloud_name(row)
         source_path = _cloud_join_path(normalized_path, name) if normalized_path else str(_first_raw_present(row, ["path", "source_path"]) or name)
         pickcode = _first_raw_present(row, ["pc", "pickcode", "pick_code", "pickCode"])
         target = ""
-        if source_path and pickcode:
-            target = f"{base_url.rstrip('/')}/redirect?{urllib.parse.urlencode({'path': source_path, 'pickcode': pickcode})}"
+        if source_path:
+            if not strm_url_route_unsupported:
+                strm_params: Dict[str, str] = {"path": source_path}
+                if storage:
+                    strm_params["storage"] = storage
+                if pickcode:
+                    strm_params["pickcode"] = pickcode
+                strm_query = urllib.parse.urlencode(strm_params)
+                try:
+                    strm_status, _strm_headers, strm_body = client.get(f"/api/v1/files/cloud/strm-url?{strm_query}")
+                except (TimeoutError, socket.timeout, urllib.error.URLError):
+                    strm_url_failed_count += 1
+                    warnings.append("strm_url_probe_failed")
+                    blockers.append("strm_url_probe_failed")
+                else:
+                    strm_parsed = _parse_json(strm_body.decode("utf-8", "replace"))
+                    strm_payload = _unwrap_api_payload(strm_parsed)
+                    if 200 <= strm_status < 300 and _api_success(strm_parsed):
+                        resolved_url = _extract_strm_probe_url(strm_payload, base_url=base_url)
+                        if resolved_url:
+                            strm_url_route_supported_seen = True
+                            strm_url_resolved_count += 1
+                            target = resolved_url
+                        else:
+                            strm_url_failed_count += 1
+                            warnings.append("strm_url_empty_response")
+                            blockers.append("strm_url_empty_response")
+                    elif strm_status in {401, 403}:
+                        strm_url_failed_count += 1
+                        warnings.append(f"strm_url_auth_failed:status_{strm_status}")
+                        blockers.append("strm_url_auth_failed")
+                    elif (
+                        not strm_url_route_supported_seen
+                        and _is_strm_url_route_unsupported(strm_status, strm_parsed, strm_body)
+                    ):
+                        strm_url_route_unsupported = True
+                        warnings.append("strm_url_endpoint_unsupported_fallback")
+                        if _is_known_115_storage(storage) and pickcode:
+                            target = f"{base_url.rstrip('/')}/redirect?{urllib.parse.urlencode({'path': source_path, 'pickcode': pickcode})}"
+                            redirect_fallback_count += 1
+                        else:
+                            strm_url_failed_count += 1
+                            blockers.append("strm_url_probe_target_unavailable")
+                    else:
+                        strm_url_failed_count += 1
+                        warnings.append(f"strm_url_lookup_failed:status_{strm_status}")
+                        blockers.append("strm_url_lookup_failed")
+            elif _is_known_115_storage(storage) and pickcode:
+                target = f"{base_url.rstrip('/')}/redirect?{urllib.parse.urlencode({'path': source_path, 'pickcode': pickcode})}"
+                redirect_fallback_count += 1
+            else:
+                strm_url_failed_count += 1
+                blockers.append("strm_url_probe_target_unavailable")
         targets.append(
             {
                 "name": name,
@@ -581,6 +672,9 @@ def audit_mv3_cloud_embedded_subtitles(
         **(audit.get("summary") if isinstance(audit.get("summary"), dict) else {}),
         "cloud_video_file_count": len(video_rows),
         "probe_target_present_count": sum(1 for item in targets if str(item.get("probe_target") or "")),
+        "strm_url_resolved_count": strm_url_resolved_count,
+        "redirect_fallback_count": redirect_fallback_count,
+        "strm_url_failed_count": strm_url_failed_count,
     }
     audit["safety"] = (
         "readonly MV3 cloud staging embedded-subtitle audit before organize/STRM generation; it may build "
@@ -637,6 +731,7 @@ def normalize_mv3_received_season_folder(
     limit: int = 1150,
     timeout: int = 60,
     approve_move: bool = False,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     warnings: List[str] = []
     blockers: List[str] = []
@@ -669,7 +764,7 @@ def normalize_mv3_received_season_folder(
     if normalized_source_path and target_season_path and normalized_source_path == target_season_path:
         blockers.append("source_already_normalized")
 
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     source_summary: Dict[str, object] = {}
     title_summary: Dict[str, object] = {}
     target_season_summary: Dict[str, object] = {}
@@ -697,7 +792,14 @@ def normalize_mv3_received_season_folder(
         blockers.append("source_folder_id_not_found")
 
     if not blockers and approve_move:
-        ensure_report = ensure_mv3_115_path(base_url, token, target_title_path, storage=storage, timeout=timeout)
+        ensure_report = ensure_mv3_115_path(
+            base_url,
+            token,
+            target_title_path,
+            storage=storage,
+            timeout=timeout,
+            auth_scheme=auth_scheme,
+        )
         if not ensure_report.get("ok"):
             blockers.append("target_title_folder_create_failed")
         target_title_id = str(ensure_report.get("final_folder_id") or "")
@@ -757,13 +859,14 @@ def search_mv3_cloud_files(
     cid: str = "",
     storage: str = "115-default",
     timeout: int = 60,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     body: Dict[str, object] = {"search_value": keyword}
     if cid:
         body["cid"] = cid
     if storage:
         body["storage"] = storage
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     try:
         status, headers, response_body = client.post_json("/api/v1/files/cloud/search", body)
     except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
@@ -859,6 +962,7 @@ def search_mv3_cloud_files_for_transfer_plan(
     storage: str = "115-default",
     timeout: int = 60,
     checkpoint_callback: Optional[Callable[[Dict[str, object]], None]] = None,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     raw_items = [item for item in transfer_plan.get("items", []) if isinstance(item, dict)]
     start = max(0, offset)
@@ -894,6 +998,7 @@ def search_mv3_cloud_files_for_transfer_plan(
                 cid=cid,
                 storage=storage,
                 timeout=timeout,
+                auth_scheme=auth_scheme,
             )
         )
         if checkpoint_callback:
@@ -1046,8 +1151,9 @@ def index_mv3_cloud_root_for_transfer_plan(
     storage: str = "115-default",
     browse_limit: int = 1150,
     timeout: int = 60,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     normalized_root_path = _normalize_cloud_path(root_path) if root_path else ""
     payload, browse_status, browse_content_type = _read_cloud_folder_status(client, root_folder_id, storage, browse_limit)
     root_rows = _cloud_rows(payload)
@@ -1200,8 +1306,9 @@ def verify_mv3_cloud_media_sidecars(
     max_depth: int = 4,
     timeout: int = 60,
     require_subtitle_sidecars: bool = False,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     warnings: List[str] = []
     blockers: List[str] = []
     normalized_path = _normalize_cloud_path(path) if path else ""
@@ -1279,8 +1386,9 @@ def batch_verify_mv3_cloud_media_sidecars(
     timeout: int = 60,
     require_subtitle_sidecars: bool = False,
     include_all: bool = False,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     warnings: List[str] = []
     blockers: List[str] = []
     normalized_root_path = _normalize_cloud_path(root_path) if root_path else ""
@@ -1458,8 +1566,9 @@ def cleanup_mv3_cloud_media_sidecars(
     timeout: int = 60,
     approve_delete: bool = False,
     expected_delete_count: int = -1,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     warnings: List[str] = []
     blockers: List[str] = []
     normalized_path = _normalize_cloud_path(path) if path else ""
@@ -1510,7 +1619,7 @@ def cleanup_mv3_cloud_media_sidecars(
         if metadata_count <= 0:
             operation = {"skipped": True, "reason": "no_metadata_sidecars"}
         elif not blockers:
-            operation = _mv3_delete_115(client, delete_ids, storage)
+            operation = _mv3_delete_115(client, delete_ids, storage, delete_strm=False)
             post_scan = _scan_mv3_cloud_media_sidecars(
                 client,
                 root_id,
@@ -1572,8 +1681,9 @@ def cleanup_mv3_cloud_duplicate_videos(
     timeout: int = 60,
     approve_delete: bool = False,
     expected_delete_count: int = -1,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     warnings: List[str] = []
     blockers: List[str] = []
     normalized_season_path = _normalize_cloud_path(season_path)
@@ -1670,7 +1780,7 @@ def cleanup_mv3_cloud_duplicate_videos(
         if not delete_items:
             operation = {"skipped": True, "reason": "no_duplicate_videos"}
         elif not blockers:
-            operation = _mv3_delete_115(client, [str(item.get("file_id") or "") for item in delete_items], storage)
+            operation = _mv3_delete_115(client, [str(item.get("file_id") or "") for item in delete_items], storage, delete_strm=False)
             post_folder = _cloud_folder_summary_by_id(client, folder_id, normalized_season_path, storage, limit=max(1, limit))
             post_media_items = [item for item in post_folder.get("media_items", []) if isinstance(item, dict)]
             post_episodes = sorted({item["episode"] for item in post_media_items if isinstance(item.get("episode"), int)})
@@ -1930,8 +2040,9 @@ def repair_mv3_wrong_root(
     approve_delete_empty: bool = False,
     limit: int = 1000,
     timeout: int = 120,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     normalized_wrong_root = _normalize_cloud_path(wrong_root)
     normalized_correct_root = _normalize_cloud_path(correct_root)
     normalized_strm_root = str(strm_root or "").rstrip("/")
@@ -2030,7 +2141,7 @@ def repair_mv3_wrong_root(
         if not refreshed_rows:
             root_id = str(refreshed_wrong_root.get("folder_id") or "")
             if root_id:
-                root_cleanup = _mv3_delete_115(client, [root_id], storage)
+                root_cleanup = _mv3_delete_115(client, [root_id], storage, delete_strm=False)
             else:
                 root_cleanup = {"skipped": True, "reason": "wrong_root_folder_id_not_found"}
 
@@ -2148,6 +2259,7 @@ def repair_mv3_wrong_root_direct_season_pair(
     approve_repair: bool = False,
     limit: int = 1000,
     timeout: int = 120,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     normalized_wrong_root = _normalize_cloud_path(wrong_root)
     normalized_correct_root = _normalize_cloud_path(correct_root)
@@ -2179,7 +2291,7 @@ def repair_mv3_wrong_root_direct_season_pair(
     if not correct_title:
         blockers.append("direct_season_wrong_root_title_required")
 
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     wrong_season: Dict[str, object] = {}
     correct_title_summary: Dict[str, object] = {}
     correct_season: Dict[str, object] = {}
@@ -2270,7 +2382,14 @@ def repair_mv3_wrong_root_direct_season_pair(
             blockers.append("strm_rewrite_preview_failed")
 
     if not blockers and approve_repair:
-        ensure_report = ensure_mv3_115_path(base_url, token, correct_season_path, storage=storage, timeout=timeout)
+        ensure_report = ensure_mv3_115_path(
+            base_url,
+            token,
+            correct_season_path,
+            storage=storage,
+            timeout=timeout,
+            auth_scheme=auth_scheme,
+        )
         operations.append({"step": "ensure_correct_season_path", "ok": bool(ensure_report.get("ok")), "report": ensure_report})
         if not ensure_report.get("ok"):
             blockers.append("correct_season_path_create_failed")
@@ -2416,12 +2535,22 @@ def search_mv3_resources(
     token: str,
     keyword: str,
     channels: Optional[List[str]] = None,
+    engines: Optional[List[str]] = None,
+    drive_type: str = "",
     timeout: int = 60,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
+    clean_channels = [str(item).strip() for item in (channels or []) if str(item).strip()]
+    clean_engines = [str(item).strip() for item in (engines or []) if str(item).strip()]
+    if clean_channels and clean_engines:
+        raise ValueError("search_channel_and_engine_mutually_exclusive")
+    normalized_drive_type = _normalize_drive_type(drive_type)
     body: Dict[str, object] = {"keyword": keyword}
-    if channels:
-        body["channels"] = channels
-    client = MV3Client(base_url, token, timeout=timeout)
+    if clean_channels:
+        body["channels"] = clean_channels
+    elif clean_engines:
+        body["engines"] = clean_engines
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     try:
         status, headers, response_body = client.post_json("/api/v1/resource-search/search", body)
     except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
@@ -2435,8 +2564,15 @@ def search_mv3_resources(
             "status": 0,
             "response_content_type": "",
             "keyword": keyword,
-            "channels": channels or [],
+            "channels": clean_channels,
+            "engines": clean_engines,
+            "response_engines": [],
+            "engine_details": [],
+            "drive_type": normalized_drive_type,
+            "drive_type_counts": {},
+            "is_v4_response": False,
             "result_count": 0,
+            "total_result_count": 0,
             "items": [],
             "response_shape": {},
             "error_type": error_type,
@@ -2448,7 +2584,29 @@ def search_mv3_resources(
     parsed = _parse_json(text)
     payload = _unwrap_api_payload(parsed)
     api_success = _api_success(parsed)
-    items = _resource_search_items(payload)
+    search_meta = _parse_resource_search_payload(payload)
+    raw_items = search_meta["items"]
+    all_summaries = [_resource_search_summary(item, index) for index, item in enumerate(raw_items, start=1)]
+    drive_type_counts: Dict[str, int] = {}
+    for summary in all_summaries:
+        key = str(summary.get("drive_type") or "") or "unknown"
+        drive_type_counts[key] = drive_type_counts.get(key, 0) + 1
+    if normalized_drive_type:
+        filtered_summaries = [
+            summary for summary in all_summaries if str(summary.get("drive_type") or "") == normalized_drive_type
+        ]
+    else:
+        filtered_summaries = all_summaries
+
+    warnings: List[str] = []
+    if clean_channels and bool(search_meta["is_v4_shape"]):
+        warnings.append("legacy_channels_ignored_on_muvyo_v4_use_engines")
+    if bool(search_meta["engines_present"]) and not search_meta["response_engines"]:
+        warnings.append("no_search_engines_enabled")
+    if not raw_items:
+        warnings.append("no_resource_search_items_found")
+    elif normalized_drive_type and not filtered_summaries:
+        warnings.append("no_resource_search_items_matched_drive_type")
     return {
         "mode": "readonly-mv3-resource-search",
         "endpoint": {"method": "POST", "path": "/api/v1/resource-search/search"},
@@ -2458,11 +2616,18 @@ def search_mv3_resources(
         "status": status,
         "response_content_type": _header(headers, "content-type"),
         "keyword": keyword,
-        "channels": channels or [],
-        "result_count": len(items),
-        "items": [_resource_search_summary(item, index) for index, item in enumerate(items, start=1)],
+        "channels": clean_channels,
+        "engines": clean_engines,
+        "response_engines": search_meta["response_engines"],
+        "engine_details": search_meta["engine_details"],
+        "drive_type": normalized_drive_type,
+        "drive_type_counts": drive_type_counts,
+        "is_v4_response": bool(search_meta["is_v4_shape"]),
+        "result_count": len(filtered_summaries),
+        "total_result_count": len(all_summaries),
+        "items": filtered_summaries,
         "response_shape": _json_shape(payload),
-        "warnings": [] if items else ["no_resource_search_items_found"],
+        "warnings": warnings,
         "safety": "resource search only; no share parsing, receive/transfer, offline task, STRM generation, file operation, qBittorrent action, hlink deletion, or filesystem deletion is performed",
     }
 
@@ -2479,12 +2644,15 @@ def preview_mv3_share(
     expected_episode_max: int = 0,
     expected_episodes: Optional[List[int]] = None,
     channels: Optional[List[str]] = None,
+    engines: Optional[List[str]] = None,
+    drive_type: str = "",
     expected_title_contains: str = "",
     expected_resource_title: str = "",
     storage: str = "115-default",
     timeout: int = 60,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     resolution = _resolve_mv3_share(
         client,
         keyword,
@@ -2495,6 +2663,8 @@ def preview_mv3_share(
         expected_title_contains,
         storage,
         expected_resource_title=expected_resource_title,
+        engines=engines,
+        drive_type=drive_type,
     )
     report = _public_share_resolution(resolution)
     search = report.get("search") if isinstance(report.get("search"), dict) else {}
@@ -2551,13 +2721,16 @@ def receive_mv3_share(
     expected_episode_min: int = 0,
     expected_episode_max: int = 0,
     channels: Optional[List[str]] = None,
+    engines: Optional[List[str]] = None,
+    drive_type: str = "",
     expected_title_contains: str = "",
     expected_resource_title: str = "",
     target_path: str = "/未整理",
     storage: str = "115-default",
     timeout: int = 60,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     resolution = _resolve_mv3_share(
         client,
         keyword,
@@ -2568,6 +2741,8 @@ def receive_mv3_share(
         expected_title_contains,
         storage,
         expected_resource_title=expected_resource_title,
+        engines=engines,
+        drive_type=drive_type,
     )
     report = _public_share_resolution(resolution)
     warnings = list(report.get("warnings", [])) if isinstance(report.get("warnings"), list) else []
@@ -2650,8 +2825,37 @@ def receive_mv3_share(
     if not share_code:
         warnings.append("share_code_not_available_for_receive")
 
+    search_report = report.get("search") if isinstance(report.get("search"), dict) else {}
+    parse_report = report.get("parse") if isinstance(report.get("parse"), dict) else {}
+    browse_report = report.get("browse") if isinstance(report.get("browse"), dict) else {}
+    search_ok = bool(search_report.get("ok"))
+    parse_ok = bool(parse_report.get("ok")) and not parse_report.get("skipped")
+    browse_ok = bool(browse_report.get("ok")) and not browse_report.get("skipped")
+    if not search_ok:
+        warnings.append("resource_search_failed")
+    if not parse_ok:
+        warnings.append("share_parse_failed")
+    if not browse_ok:
+        warnings.append("share_browse_failed")
+
     receive_report: Dict[str, object] = {"skipped": True}
     blocking_warnings = {
+        "resource_search_failed",
+        "share_parse_failed",
+        "share_browse_failed",
+        "legacy_channels_ignored_on_muvyo_v4_use_engines",
+        "share_drive_type_storage_mismatch",
+        "share_provider_storage_mismatch",
+        "ambiguous_expected_resource_title",
+        "selected_resource_requires_connector_resolve",
+        "search_channel_and_engine_mutually_exclusive",
+        "expected_resource_title_mismatch",
+        "expected_title_contains_mismatch",
+        "selection_index_not_found",
+        "selected_resource_has_no_share_url",
+        "mv3_resource_search_request_failed",
+        "mv3_share_parse_request_failed",
+        "mv3_share_browse_request_failed",
         "browse_index_not_found",
         "target_path_required",
         "browse_selection_file_id_not_found",
@@ -2670,7 +2874,7 @@ def receive_mv3_share(
         "verified_folder_missing_expected",
         "verified_folder_unexpected_episodes",
     }
-    if normalized_target_path and file_ids and share_code and not (set(warnings) & blocking_warnings):
+    if search_ok and parse_ok and browse_ok and normalized_target_path and file_ids and share_code and not (set(warnings) & blocking_warnings):
         receive_body: Dict[str, object] = {
             "share_code": share_code,
             "file_ids": file_ids,
@@ -2742,6 +2946,7 @@ def scan_mv3_organize_source(
     is_cloud_source: bool = True,
     is_dir: bool = True,
     timeout: int = 120,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     body: Dict[str, object] = {
         "sources": [
@@ -2755,7 +2960,7 @@ def scan_mv3_organize_source(
         "exclude_extensions": DEFAULT_ORGANIZE_EXCLUDE_EXTENSIONS,
         "max_size_bytes": 0,
     }
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     status, headers, response_body = client.post_json("/api/v1/organize/scan-source", body)
     parsed = _parse_json(response_body.decode("utf-8", "replace"))
     payload = _unwrap_api_payload(parsed)
@@ -2811,6 +3016,7 @@ def execute_mv3_organize_transfer_from_browse_report(
     background: bool = False,
     source_path_override: str = "",
     timeout: int = 180,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     source_path = str(source_path_override or browse_report.get("path") or "")
     items = [item for item in browse_report.get("items", []) if isinstance(item, dict)]
@@ -2841,8 +3047,57 @@ def execute_mv3_organize_transfer_from_browse_report(
         require_source_file_id=True,
         subtitle_sidecar_items=subtitle_sidecar_items,
         metadata_sidecar_items=metadata_sidecar_items,
+        auth_scheme=auth_scheme,
     )
     return report
+
+
+def execute_mv3_movie_organize_transfer_from_browse_report(
+    base_url: str,
+    token: str,
+    browse_report: Dict[str, object],
+    target_dir: str,
+    strm_dir: str,
+    tmdb_id: int,
+    mode: str = "move",
+    is_cloud_target: bool = True,
+    background: bool = False,
+    source_path_override: str = "",
+    timeout: int = 180,
+    auth_scheme: str = "x-api-key",
+) -> Dict[str, object]:
+    source_path = str(source_path_override or browse_report.get("path") or "")
+    items = [item for item in browse_report.get("items", []) if isinstance(item, dict)]
+    file_items = [item for item in items if str(item.get("kind") or "") == "file"]
+    media_items = [item for item in file_items if _browse_report_item_media_kind(item) == "video"]
+    subtitle_sidecar_items = [item for item in file_items if _browse_report_item_media_kind(item) == "subtitle_sidecar"]
+    metadata_sidecar_items = [item for item in file_items if _browse_report_item_media_kind(item) == "metadata_sidecar"]
+    files = _transfer_files_from_cloud_browse_items(media_items, source_path)
+    return _execute_mv3_organize_transfer_from_files(
+        base_url,
+        token,
+        files=files,
+        source_path=source_path,
+        missing_source_blocker="browse_report_missing_source_path",
+        source_description="single-feature readonly cloud browse report",
+        target_dir=target_dir,
+        strm_dir=strm_dir,
+        tmdb_id=tmdb_id,
+        expected_episode_count=0,
+        expected_episode_min=0,
+        expected_episode_max=0,
+        expected_episodes=None,
+        mode=mode,
+        is_cloud_target=is_cloud_target,
+        background=background,
+        dry_run=False,
+        timeout=timeout,
+        require_source_file_id=True,
+        subtitle_sidecar_items=subtitle_sidecar_items,
+        metadata_sidecar_items=metadata_sidecar_items,
+        media_kind="movie",
+        auth_scheme=auth_scheme,
+    )
 
 
 def execute_mv3_organize_transfer_from_scan_report(
@@ -2861,6 +3116,7 @@ def execute_mv3_organize_transfer_from_scan_report(
     background: bool = False,
     dry_run: bool = False,
     timeout: int = 180,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     source_path = str(scan_report.get("source_path") or "")
     items = [item for item in scan_report.get("items", []) if isinstance(item, dict)]
@@ -2888,6 +3144,7 @@ def execute_mv3_organize_transfer_from_scan_report(
         require_source_file_id=bool(scan_report.get("is_cloud_source")),
         subtitle_sidecar_items=[],
         metadata_sidecar_items=[],
+        auth_scheme=auth_scheme,
     )
 
 
@@ -2908,6 +3165,7 @@ def execute_mv3_organize_transfer_from_confirmed_local_map(
     dry_run: bool = False,
     timeout: int = 180,
     allowed_source_prefixes: Optional[Sequence[str]] = None,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     rows = _confirmed_local_mapping_rows(mapping_report)
     mapping_blockers = _confirmed_local_mapping_blockers(rows, tmdb_id, allowed_source_prefixes=allowed_source_prefixes)
@@ -2937,6 +3195,7 @@ def execute_mv3_organize_transfer_from_confirmed_local_map(
         require_source_file_id=False,
         subtitle_sidecar_items=[],
         metadata_sidecar_items=[],
+        auth_scheme=auth_scheme,
     )
     if mapping_blockers:
         report["ok"] = False
@@ -2970,6 +3229,7 @@ def execute_mv3_organize_transfer_from_staged_local_map(
     approve_stage_copy: bool = False,
     approve_transfer: bool = False,
     timeout: int = 180,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     rows = _confirmed_local_mapping_rows(mapping_report)
     mapping_blockers = _confirmed_local_mapping_blockers(rows, tmdb_id, allowed_source_prefixes=["/"])
@@ -3005,6 +3265,7 @@ def execute_mv3_organize_transfer_from_staged_local_map(
         dry_run=dry_transfer,
         timeout=timeout,
         allowed_source_prefixes=[str(staging_plan.get("staging_container_dir") or "")],
+        auth_scheme=auth_scheme,
     )
     staged_mapping_blockers = _confirmed_local_mapping_blockers(
         _confirmed_local_mapping_rows(staged_mapping),
@@ -3062,6 +3323,8 @@ def _execute_mv3_organize_transfer_from_files(
     require_source_file_id: bool,
     subtitle_sidecar_items: List[Dict[str, object]],
     metadata_sidecar_items: List[Dict[str, object]],
+    media_kind: str = "series",
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     warnings: List[str] = []
     blockers: List[str] = []
@@ -3083,10 +3346,14 @@ def _execute_mv3_organize_transfer_from_files(
         blockers.append("strm_dir_must_be_strm_side")
     if not tmdb_id:
         blockers.append("tmdb_id_required")
-    if expected_episode_count <= 0:
-        blockers.append("expected_episode_count_required")
-    if expected_episode_min <= 0 or expected_episode_max <= 0:
-        blockers.append("expected_episode_range_required")
+    normalized_media_kind = str(media_kind or "series").strip().lower()
+    if normalized_media_kind not in {"series", "movie"}:
+        blockers.append("unsupported_media_kind")
+    if normalized_media_kind == "series":
+        if expected_episode_count <= 0:
+            blockers.append("expected_episode_count_required")
+        if expected_episode_min <= 0 or expected_episode_max <= 0:
+            blockers.append("expected_episode_range_required")
 
     if metadata_sidecar_items:
         warnings.append("metadata_sidecars_excluded_from_organize_transfer")
@@ -3098,21 +3365,24 @@ def _execute_mv3_organize_transfer_from_files(
         expected_episode_set = set(range(expected_episode_min, expected_episode_max + 1))
     missing_expected = [episode for episode in sorted(expected_episode_set) if episode not in set(episode_numbers)]
     extra_episodes = [episode for episode in episode_numbers if expected_episode_set and episode not in expected_episode_set]
-    if expected_episode_list:
-        if expected_episode_count and len(expected_episode_list) != expected_episode_count:
-            blockers.append("expected_episode_list_count_mismatch")
-        if expected_episode_min and min(expected_episode_list) != expected_episode_min:
-            blockers.append("expected_episode_list_min_mismatch")
-        if expected_episode_max and max(expected_episode_list) != expected_episode_max:
-            blockers.append("expected_episode_list_max_mismatch")
-    if len(episode_numbers) != expected_episode_count:
-        blockers.append("episode_count_mismatch")
-    if missing_expected:
-        blockers.append("episode_range_incomplete")
-    if extra_episodes:
-        blockers.append("unexpected_episodes_present")
-    if len(files) != expected_episode_count:
-        blockers.append("video_file_count_mismatch")
+    if normalized_media_kind == "series":
+        if expected_episode_list:
+            if expected_episode_count and len(expected_episode_list) != expected_episode_count:
+                blockers.append("expected_episode_list_count_mismatch")
+            if expected_episode_min and min(expected_episode_list) != expected_episode_min:
+                blockers.append("expected_episode_list_min_mismatch")
+            if expected_episode_max and max(expected_episode_list) != expected_episode_max:
+                blockers.append("expected_episode_list_max_mismatch")
+        if len(episode_numbers) != expected_episode_count:
+            blockers.append("episode_count_mismatch")
+        if missing_expected:
+            blockers.append("episode_range_incomplete")
+        if extra_episodes:
+            blockers.append("unexpected_episodes_present")
+        if len(files) != expected_episode_count:
+            blockers.append("video_file_count_mismatch")
+    elif len(files) != 1:
+        blockers.append("movie_requires_exactly_one_video")
     if not files:
         blockers.append("no_transfer_files")
     if require_source_file_id and any(not str(file.get("source_file_id") or "") for file in files):
@@ -3134,21 +3404,30 @@ def _execute_mv3_organize_transfer_from_files(
         "background": background,
     }
     transfer_report: Dict[str, object] = {"skipped": True}
-    completion_verification = _organize_completion_verification_hint(
-        normalized_target_dir,
-        normalized_strm_dir,
-        tmdb_id,
-        expected_episode_count,
-        expected_episode_min,
-        expected_episode_max,
-        expected_episode_list,
-        episode_numbers,
-        transfer_report,
+    completion_verification = (
+        {
+            "media_kind": "movie",
+            "expected_tmdb_id": tmdb_id,
+            "expected_video_file_count": 1,
+            "note": "verify the organized movie and its single STRM output before scraping or Emby notification",
+        }
+        if normalized_media_kind == "movie"
+        else _organize_completion_verification_hint(
+            normalized_target_dir,
+            normalized_strm_dir,
+            tmdb_id,
+            expected_episode_count,
+            expected_episode_min,
+            expected_episode_max,
+            expected_episode_list,
+            episode_numbers,
+            transfer_report,
+        )
     )
     if dry_run:
         transfer_report = {"skipped": True, "reason": "dry_run"}
     elif not blockers:
-        client = MV3Client(base_url, token, timeout=timeout)
+        client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
         try:
             status, headers, response_body = client.post_json("/api/v1/organize/transfer", request_body)
             parsed = _parse_json(response_body.decode("utf-8", "replace"))
@@ -3182,21 +3461,25 @@ def _execute_mv3_organize_transfer_from_files(
                 request_body,
                 exc,
             )
-        completion_verification = _organize_completion_verification_hint(
-            normalized_target_dir,
-            normalized_strm_dir,
-            tmdb_id,
-            expected_episode_count,
-            expected_episode_min,
-            expected_episode_max,
-            expected_episode_list,
-            episode_numbers,
-            transfer_report,
-        )
+        if normalized_media_kind == "series":
+            completion_verification = _organize_completion_verification_hint(
+                normalized_target_dir,
+                normalized_strm_dir,
+                tmdb_id,
+                expected_episode_count,
+                expected_episode_min,
+                expected_episode_max,
+                expected_episode_list,
+                episode_numbers,
+                transfer_report,
+            )
+        else:
+            completion_verification["transfer_ok"] = bool(transfer_report.get("ok"))
 
     return {
         "mode": "mv3-organize-transfer-result",
         "ok": not blockers and (dry_run or bool(transfer_report.get("ok"))),
+        "media_kind": normalized_media_kind,
         "source_path": source_path,
         "target_dir": normalized_target_dir,
         "strm_dir": normalized_strm_dir,
@@ -3216,6 +3499,7 @@ def _execute_mv3_organize_transfer_from_files(
         "missing_expected": missing_expected,
         "unexpected_episodes": extra_episodes,
         "file_count": len(files),
+        "video_file_count": len(files),
         "source_subtitle_sidecar_count": len(subtitle_sidecar_items),
         "source_subtitle_sidecars": [
             _browse_report_item_summary(item, index)
@@ -3257,6 +3541,7 @@ def generate_mv3_strm(
     template: str = "",
     allow_organize: bool = False,
     timeout: int = 180,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     warnings: List[str] = []
     blockers: List[str] = []
@@ -3295,7 +3580,7 @@ def generate_mv3_strm(
 
     generate_report: Dict[str, object] = {"skipped": True}
     if not blockers:
-        client = MV3Client(base_url, token, timeout=timeout)
+        client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
         try:
             status, headers, response_body = client.post_json("/api/v1/strm/generate", request_body)
             parsed = _parse_json(response_body.decode("utf-8", "replace"))
@@ -3387,6 +3672,7 @@ def list_mv3_strm_records(
     page: int = 1,
     page_size: int = 100,
     timeout: int = 60,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     query: Dict[str, object] = {
         "page": max(1, int(page or 1)),
@@ -3403,7 +3689,7 @@ def list_mv3_strm_records(
     if use_regex is not None:
         query["use_regex"] = "true" if use_regex else "false"
     path = "/api/v1/strm/records?" + urllib.parse.urlencode(query)
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     warnings: List[str] = []
     status, headers, response_body = client.get(path)
     parsed = _parse_json(response_body.decode("utf-8", "replace"))
@@ -3526,6 +3812,7 @@ def materialize_mv3_strm_records(
     keyword: str = "",
     overwrite: bool = False,
     timeout: int = 60,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     warnings: List[str] = []
     blockers: List[str] = []
@@ -3547,6 +3834,7 @@ def materialize_mv3_strm_records(
             page=1,
             page_size=max(100, len(clean_record_ids)),
             timeout=timeout,
+            auth_scheme=auth_scheme,
         )
         if not records_report.get("ok"):
             blockers.append("mv3_strm_records_read_failed")
@@ -3645,7 +3933,10 @@ def redirect_mv3_strm_records(
     expected_source_prefix: str = "",
     keyword: str = "",
     strm_dir: str = "",
+    before_path_dir: str = "",
+    after_path_dir: str = "",
     timeout: int = 180,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     warnings: List[str] = []
     blockers: List[str] = []
@@ -3676,7 +3967,9 @@ def redirect_mv3_strm_records(
             record_ids=clean_record_ids,
             page=1,
             page_size=max(100, len(clean_record_ids)),
+            path_dir=before_path_dir,
             timeout=timeout,
+            auth_scheme=auth_scheme,
         )
         if not before_report.get("ok"):
             blockers.append("mv3_strm_records_read_failed")
@@ -3696,7 +3989,7 @@ def redirect_mv3_strm_records(
     redirect_report: Dict[str, object] = {"skipped": True}
     redirect_payload: object = {}
     if not blockers:
-        client = MV3Client(base_url, token, timeout=timeout)
+        client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
         try:
             status, headers, response_body = client.post_json("/api/v1/strm/records/redirect", request_body)
             parsed = _parse_json(response_body.decode("utf-8", "replace"))
@@ -3737,7 +4030,9 @@ def redirect_mv3_strm_records(
             record_ids=clean_record_ids,
             page=1,
             page_size=max(100, len(clean_record_ids)),
+            path_dir=after_path_dir,
             timeout=timeout,
+            auth_scheme=auth_scheme,
         )
         if not after_report.get("ok"):
             post_blockers.append("mv3_strm_records_post_read_failed")
@@ -3756,6 +4051,8 @@ def redirect_mv3_strm_records(
         "old_prefix": old_prefix,
         "new_prefix": new_prefix,
         "strm_dir": strm_dir,
+        "before_path_dir": before_path_dir,
+        "after_path_dir": after_path_dir,
         "expected_source_prefix": expected_source_prefix,
         "request_summary": _strm_records_redirect_request_summary(request_body),
         "before": _strm_redirect_records_summary(before_records, old_prefix),
@@ -3898,6 +4195,7 @@ def regenerate_mv3_strm_records(
     token: str,
     record_ids: List[int],
     timeout: int = 180,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     warnings: List[str] = []
     blockers: List[str] = []
@@ -3908,7 +4206,7 @@ def regenerate_mv3_strm_records(
     request_body: Dict[str, object] = {"record_ids": clean_record_ids}
     regenerate_report: Dict[str, object] = {"skipped": True}
     if not blockers:
-        client = MV3Client(base_url, token, timeout=timeout)
+        client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
         try:
             status, headers, response_body = client.post_json("/api/v1/strm/records/regenerate", request_body)
             parsed = _parse_json(response_body.decode("utf-8", "replace"))
@@ -4294,7 +4592,7 @@ def render_mv3_offline_add_report(report: Dict[str, object], output_format: str)
     return "\n".join(lines)
 
 
-def probe_mv3(base_url: str, token: str = "", paths: Optional[List[str]] = None) -> Dict[str, object]:
+def probe_mv3(base_url: str, token: str = "", paths: Optional[List[str]] = None, auth_scheme: str = "x-api-key") -> Dict[str, object]:
     if not base_url:
         return {
             "mode": "readonly-mv3-probe",
@@ -4302,12 +4600,15 @@ def probe_mv3(base_url: str, token: str = "", paths: Optional[List[str]] = None)
             "reachable": False,
             "base_url_configured": False,
             "token_configured": bool(token),
+            "server_version": "",
+            "server_engine": "",
+            "api_discovery_mode": "unknown",
             "probes": [],
             "warnings": ["mv3_base_url_not_configured"],
             "safety": _safety_text(),
         }
 
-    client = MV3Client(base_url, token)
+    client = MV3Client(base_url, token, auth_scheme=auth_scheme)
     probes = []
     warnings: List[str] = []
     for path in paths or DEFAULT_PROBE_PATHS:
@@ -4320,6 +4621,19 @@ def probe_mv3(base_url: str, token: str = "", paths: Optional[List[str]] = None)
 
     reachable = any(bool(item.get("ok")) for item in probes)
     openapi = _best_openapi_probe(probes)
+    server_meta = _extract_server_meta_from_probes(probes)
+    server_version = str(server_meta.get("version") or "")
+    server_engine = str(server_meta.get("engine") or "")
+    if openapi:
+        api_discovery_mode = "openapi"
+    elif server_version or server_engine or any(
+        bool(item.get("ok")) and bool(item.get("json")) and item.get("path") in {"/api/v1/system/health", "/api/v1/system/info"}
+        for item in probes
+        if isinstance(item, dict)
+    ):
+        api_discovery_mode = "native_v4"
+    else:
+        api_discovery_mode = "unknown"
     license_required = _probe_has_license_required(probes)
     if license_required:
         warnings.append("mv3_license_required")
@@ -4330,6 +4644,9 @@ def probe_mv3(base_url: str, token: str = "", paths: Optional[List[str]] = None)
         "license_status": "required_or_inactive" if license_required else "not_detected_by_probe",
         "base_url_configured": True,
         "token_configured": bool(token),
+        "server_version": server_version,
+        "server_engine": server_engine,
+        "api_discovery_mode": api_discovery_mode,
         "probes": probes,
         "openapi_summary": _openapi_summary(openapi) if openapi else {},
         "warnings": sorted(set(warnings)),
@@ -4343,21 +4660,23 @@ def render_mv3_probe_report(report: Dict[str, object], output_format: str) -> st
     return _render_markdown(report)
 
 
-def inspect_mv3_capabilities(base_url: str, token: str = "", include_all: bool = False) -> Dict[str, object]:
+def inspect_mv3_capabilities(base_url: str, token: str = "", include_all: bool = False, auth_scheme: str = "x-api-key") -> Dict[str, object]:
     if not base_url:
         return {
             "mode": "readonly-mv3-capabilities",
             "configured": False,
             "reachable": False,
+            "discovery_mode": "unconfigured",
             "base_url_configured": False,
             "token_configured": bool(token),
             "openapi": {},
+            "server": {},
             "categories": _empty_capability_categories(),
             "warnings": ["mv3_base_url_not_configured"],
             "safety": _capability_safety_text(),
         }
 
-    client = MV3Client(base_url, token)
+    client = MV3Client(base_url, token, auth_scheme=auth_scheme)
     warnings: List[str] = []
     openapi_path = ""
     payload: Optional[Dict[str, object]] = None
@@ -4374,17 +4693,7 @@ def inspect_mv3_capabilities(base_url: str, token: str = "", include_all: bool =
             warnings.append(f"openapi_probe_failed:{path}:{exc}")
 
     if payload is None:
-        return {
-            "mode": "readonly-mv3-capabilities",
-            "configured": True,
-            "reachable": False,
-            "base_url_configured": True,
-            "token_configured": bool(token),
-            "openapi": {},
-            "categories": _empty_capability_categories(),
-            "warnings": warnings or ["openapi_not_found"],
-            "safety": _capability_safety_text(),
-        }
+        return _inspect_mv3_native_v4_capabilities(client, token=token, warnings=warnings)
 
     categories = _classify_openapi(payload, include_all=include_all)
     paths = payload.get("paths") if isinstance(payload.get("paths"), dict) else {}
@@ -4393,6 +4702,7 @@ def inspect_mv3_capabilities(base_url: str, token: str = "", include_all: bool =
         "mode": "readonly-mv3-capabilities",
         "configured": True,
         "reachable": True,
+        "discovery_mode": "openapi",
         "base_url_configured": True,
         "token_configured": bool(token),
         "openapi": {
@@ -4403,6 +4713,7 @@ def inspect_mv3_capabilities(base_url: str, token: str = "", include_all: bool =
             "path_count": len(paths),
             "method_count": sum(len(value) for value in paths.values() if isinstance(value, dict)),
         },
+        "server": {},
         "categories": categories,
         "suggested_flow": [
             "先用 GET /api/v1/cloud-drive/instances、GET /api/v1/media-transfer/instances 确认 MV3 已配置的网盘和转存实例。",
@@ -4412,6 +4723,127 @@ def inspect_mv3_capabilities(base_url: str, token: str = "", include_all: bool =
         "warnings": warnings,
         "safety": _capability_safety_text(),
     }
+
+
+def _inspect_mv3_native_v4_capabilities(
+    client: MV3Client,
+    *,
+    token: str,
+    warnings: List[str],
+) -> Dict[str, object]:
+    native_probes: List[Dict[str, object]] = []
+    categories = _empty_capability_categories()
+    share_drives: List[object] = []
+    search_modes: List[object] = []
+    server_meta: Dict[str, str] = {"version": "", "engine": ""}
+    core_paths = {"/api/v1/system/health", "/api/v1/system/info", "/api/v1/cloud-drive/instances"}
+    core_reachable = False
+    out_warnings = list(warnings)
+
+    for path, summary in NATIVE_V4_CAPABILITY_PATHS:
+        try:
+            status, headers, body = client.get(path)
+            probe = _probe_result(path, status, headers, body)
+            if status in {401, 403}:
+                probe["auth_failed"] = True
+                out_warnings.append(f"native_probe_auth_failed:{path}:status_{status}")
+            native_probes.append(probe)
+            parsed = _parse_json(body.decode("utf-8", "replace"))
+            unwrapped = _unwrap_api_payload(parsed)
+            if 200 <= status < 300:
+                if path in core_paths and isinstance(parsed, (dict, list)):
+                    core_reachable = True
+                categories["readonly_get"].append(
+                    {
+                        "method": "GET",
+                        "path": path,
+                        "summary": summary,
+                        "tags": ["native_v4_probe"],
+                        "parameters": [],
+                        "request_schema": {},
+                    }
+                )
+                if path in {"/api/v1/system/health", "/api/v1/system/info"}:
+                    meta = _extract_server_meta_from_payload(parsed)
+                    if meta.get("version") and not server_meta["version"]:
+                        server_meta["version"] = meta["version"]
+                    if meta.get("engine") and not server_meta["engine"]:
+                        server_meta["engine"] = meta["engine"]
+                elif path == "/api/v1/share-transfer/drives":
+                    share_drives = _extract_native_capability_list(unwrapped)
+                elif path == "/api/v1/resource-search/search-modes":
+                    search_modes = _extract_native_capability_list(unwrapped)
+        except Exception as exc:  # noqa: BLE001
+            out_warnings.append(f"native_probe_failed:{path}:{exc}")
+            native_probes.append({"path": path, "ok": False, "status": 0, "error": str(exc)})
+
+    if core_reachable:
+        out_warnings.append("openapi_unavailable_used_native_probe")
+    return {
+        "mode": "readonly-mv3-capabilities",
+        "configured": True,
+        "reachable": core_reachable,
+        "discovery_mode": "native_probe_fallback" if core_reachable else "unavailable",
+        "base_url_configured": True,
+        "token_configured": bool(token),
+        "openapi": {},
+        "server": {key: value for key, value in server_meta.items() if value},
+        "native_probes": native_probes,
+        "share_drives": share_drives,
+        "search_modes": search_modes,
+        "categories": categories,
+        "suggested_flow": [
+            "OpenAPI 不可用，已自动降级为 Muvyo v4 原生只读能力探测（仅列出实测可达的 GET 端点，不推测 POST schema）。",
+            "请确认 /api/v1/cloud-drive/instances、/api/v1/share-transfer/drives 与 /api/v1/resource-search/search-modes 状态。",
+            "在 Muvyo v4 上资源搜索请使用 --engine 过滤（不要混用旧版 --channel）。",
+        ]
+        if core_reachable
+        else [],
+        "warnings": out_warnings or ["openapi_not_found"],
+        "safety": _capability_safety_text(),
+    }
+
+
+def _extract_server_meta_from_payload(payload: object) -> Dict[str, str]:
+    result = {"version": "", "engine": ""}
+    if not isinstance(payload, dict):
+        return result
+    candidates: List[Dict[str, object]] = [payload]
+    unwrapped = _unwrap_api_payload(payload)
+    if isinstance(unwrapped, dict) and unwrapped is not payload:
+        candidates.append(unwrapped)
+    for source in candidates:
+        if not result["version"]:
+            result["version"] = _first_present(source, ["version", "app_version", "server_version", "build_version"])
+        if not result["engine"]:
+            result["engine"] = _first_present(source, ["engine", "runtime", "server_engine", "backend", "server"])
+    return result
+
+
+def _extract_server_meta_from_probes(probes: List[Dict[str, object]]) -> Dict[str, str]:
+    result = {"version": "", "engine": ""}
+    for probe in probes:
+        if not isinstance(probe, dict):
+            continue
+        meta = probe.get("server_meta")
+        if not isinstance(meta, dict):
+            continue
+        if not result["version"] and meta.get("version"):
+            result["version"] = str(meta["version"])
+        if not result["engine"] and meta.get("engine"):
+            result["engine"] = str(meta["engine"])
+    return result
+
+
+def _extract_native_capability_list(payload: object) -> List[object]:
+    if isinstance(payload, list):
+        return [_sanitize_json(item) for item in payload[:30]]
+    if isinstance(payload, dict):
+        for key in ("drives", "modes", "engines", "items", "list", "data"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                return [_sanitize_json(item) for item in value[:30]]
+    return []
 
 
 def render_mv3_capabilities_report(report: Dict[str, object], output_format: str) -> str:
@@ -4426,6 +4858,7 @@ def inspect_mv3_instances(
     paths: Optional[List[str]] = None,
     timeout: int = 10,
     retry_failed_once: bool = False,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     if not base_url:
         return {
@@ -4440,7 +4873,7 @@ def inspect_mv3_instances(
             "safety": _instance_safety_text(),
         }
 
-    client = MV3Client(base_url, token, timeout=timeout)
+    client = MV3Client(base_url, token, timeout=timeout, auth_scheme=auth_scheme)
     probes = []
     warnings: List[str] = []
     allow_dynamic_paths = paths is None
@@ -4517,6 +4950,11 @@ def _probe_result(path: str, status: int, headers: Dict[str, str], body: bytes) 
             result["error"] = "mv3_license_required"
         if "openapi" in parsed or "paths" in parsed:
             result["openapi"] = parsed
+        if path in {"/api/v1/system/health", "/api/v1/system/info"} and 200 <= status < 300:
+            meta = _extract_server_meta_from_payload(parsed)
+            cleaned_meta = {key: value for key, value in meta.items() if value}
+            if cleaned_meta:
+                result["server_meta"] = cleaned_meta
     elif isinstance(parsed, list):
         result["json_items"] = len(parsed)
     return result
@@ -4675,7 +5113,7 @@ def _plan_mv3_wrong_root_title(
         decision = "empty_wrong_folder"
         if approve_delete_empty and str(wrong_season.get("folder_id") or ""):
             action = "delete_empty_wrong_season"
-            operations.append(_mv3_delete_115(client, [str(wrong_season.get("folder_id"))], storage))
+            operations.append(_mv3_delete_115(client, [str(wrong_season.get("folder_id"))], storage, delete_strm=False))
         else:
             action = "dry_run_delete_empty_wrong_season"
     elif wrong_media_count > 0 and wrong_media_count == correct_media_count and wrong_episodes and wrong_episodes == correct_episodes and strm_wrong_targets == 0:
@@ -4685,7 +5123,7 @@ def _plan_mv3_wrong_root_title(
             blockers.append("wrong_season_folder_id_not_found")
         elif approve_delete_duplicates:
             action = "delete_duplicate_wrong_season"
-            operations.append(_mv3_delete_115(client, [wrong_season_id], storage))
+            operations.append(_mv3_delete_115(client, [wrong_season_id], storage, delete_strm=False))
             _append_empty_wrong_parent_delete(
                 client,
                 operations,
@@ -4713,7 +5151,7 @@ def _plan_mv3_wrong_root_title(
                 if approve_delete_empty and str(wrong_season.get("folder_id") or ""):
                     refreshed_wrong_season = _cloud_folder_summary_by_path(client, str(wrong_season.get("path") or ""), storage, limit)
                     if int(refreshed_wrong_season.get("media_count") or 0) == 0 and int(refreshed_wrong_season.get("folder_count") or 0) == 0:
-                        operations.append(_mv3_delete_115(client, [str(wrong_season.get("folder_id"))], storage))
+                        operations.append(_mv3_delete_115(client, [str(wrong_season.get("folder_id"))], storage, delete_strm=False))
                 _append_empty_wrong_parent_delete(
                     client,
                     operations,
@@ -4831,7 +5269,7 @@ def _plan_mv3_wrong_root_direct_season(
         decision = "empty_wrong_folder"
         if approve_delete_empty and str(wrong_season.get("folder_id") or ""):
             action = "delete_empty_wrong_season"
-            operations.append(_mv3_delete_115(client, [str(wrong_season.get("folder_id"))], storage))
+            operations.append(_mv3_delete_115(client, [str(wrong_season.get("folder_id"))], storage, delete_strm=False))
         else:
             action = "dry_run_delete_empty_wrong_season"
     elif wrong_media_count > 0 and wrong_media_count == correct_media_count and wrong_episodes and wrong_episodes == correct_episodes and strm_wrong_targets == 0:
@@ -4841,7 +5279,7 @@ def _plan_mv3_wrong_root_direct_season(
             blockers.append("wrong_season_folder_id_not_found")
         elif approve_delete_duplicates and not blockers:
             action = "delete_duplicate_wrong_season"
-            operations.append(_mv3_delete_115(client, [wrong_season_id], storage))
+            operations.append(_mv3_delete_115(client, [wrong_season_id], storage, delete_strm=False))
         else:
             action = "dry_run_delete_duplicate_wrong_season"
     elif wrong_media_count > 0 and correct_media_count < wrong_media_count and strm_wrong_targets == 0 and len(wrong_file_ids) == wrong_media_count:
@@ -4860,7 +5298,7 @@ def _plan_mv3_wrong_root_direct_season(
                 if approve_delete_empty and str(wrong_season.get("folder_id") or ""):
                     refreshed_wrong_season = _cloud_folder_summary_by_path(client, str(wrong_season.get("path") or ""), storage, limit)
                     if int(refreshed_wrong_season.get("media_count") or 0) == 0 and int(refreshed_wrong_season.get("folder_count") or 0) == 0:
-                        operations.append(_mv3_delete_115(client, [str(wrong_season.get("folder_id"))], storage))
+                        operations.append(_mv3_delete_115(client, [str(wrong_season.get("folder_id"))], storage, delete_strm=False))
             else:
                 action = "dry_run_move_wrong_media_to_correct_season"
     else:
@@ -5105,7 +5543,7 @@ def _append_empty_wrong_parent_delete(
     if not refreshed_title.get("exists") and title_folder_id:
         refreshed_title = _cloud_folder_summary_by_id(client, title_folder_id, wrong_title_path, storage, limit)
     if int(refreshed_title.get("media_count") or 0) == 0 and int(refreshed_title.get("folder_count") or 0) == 0:
-        operations.append(_mv3_delete_115(client, [title_folder_id], storage))
+        operations.append(_mv3_delete_115(client, [title_folder_id], storage, delete_strm=False))
 
 
 def _cloud_folder_summary_by_path(client: MV3Client, path: str, storage: str, limit: int) -> Dict[str, object]:
@@ -5360,7 +5798,7 @@ def _protected_cloud_file_names_from_strm_root(strm_root: str, expected_cloud_pr
         if not target:
             warnings.append(f"strm_target_path_missing:{path}")
             continue
-        name = Path(urllib.parse.unquote(target)).name
+        name = PurePosixPath(target).name
         if normalized_prefix and not _path_has_prefix(_normalize_cloud_path(target), normalized_prefix):
             warnings.append(f"strm_target_prefix_mismatch:{path}")
         if name:
@@ -5369,7 +5807,7 @@ def _protected_cloud_file_names_from_strm_root(strm_root: str, expected_cloud_pr
             {
                 "strm_file": str(path),
                 "episode": _episode_number_from_text(path.name),
-                "target_path": _sanitize_cloud_path_for_report(target),
+                "target_path": target,
                 "target_name": name,
             }
         )
@@ -5391,14 +5829,71 @@ def _cloud_path_from_strm_content(content: str) -> str:
         query = urllib.parse.parse_qs(parsed.query)
         values = query.get("path") or query.get("file") or query.get("source")
         if values:
-            return urllib.parse.unquote(str(values[0]))
+            return _sanitize_cloud_path_for_report(str(values[0]))
     if text.startswith("/"):
-        return urllib.parse.unquote(text)
+        return _sanitize_cloud_path_for_report(text)
     return ""
 
 
 def _sanitize_cloud_path_for_report(path: str) -> str:
-    return urllib.parse.unquote(str(path or "")).split("&pickcode=", 1)[0]
+    raw = str(path or "")
+    if not raw:
+        return ""
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme or parsed.netloc:
+        params = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+        if params.get("path"):
+            candidate = str(params["path"][0]).split("?", 1)[0]
+        else:
+            candidate = parsed.path.split("?", 1)[0]
+    else:
+        candidate = raw.split("?", 1)[0]
+    candidate = re.split(
+        r"&(?:pickcode|pick_code|storage|sign|token|cookie|password|pwd|auth)=",
+        candidate,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+    return urllib.parse.unquote(candidate)
+
+
+def _extract_strm_probe_url(payload: object, *, base_url: str) -> str:
+    candidate = ""
+    if isinstance(payload, str):
+        candidate = payload.strip()
+    elif isinstance(payload, dict):
+        candidate = _first_raw_present(payload, ["strm_url", "url", "redirect_url", "play_url", "direct_url"])
+    if not candidate:
+        return ""
+    if candidate.startswith("/"):
+        return f"{base_url.rstrip('/')}{candidate}"
+    if candidate.startswith(("http://", "https://")):
+        return candidate
+    return ""
+
+
+def _is_strm_url_route_unsupported(status: int, parsed: object, raw_body: bytes) -> bool:
+    if status == 405:
+        return True
+    if status != 404:
+        return False
+    if isinstance(parsed, dict):
+        message = " ".join(
+            str(parsed.get(key) or "")
+            for key in ("message", "msg", "error", "detail", "code")
+        ).lower()
+        file_level_hints = ("file not found", "path not found", "object not found", "文件不存在", "路径不存在", "pickcode")
+        if any(hint in message for hint in file_level_hints):
+            return False
+        if parsed.get("detail") == "Not Found" or parsed.get("error") == "Not Found" or not message.strip():
+            return True
+        if "route" in message or "endpoint" in message or "not found" in message:
+            return True
+        return False
+    text = raw_body.decode("utf-8", "replace").lower()
+    if any(hint in text for hint in ("file not found", "path not found", "文件不存在")):
+        return False
+    return True
 
 
 def _public_cloud_duplicate_video_item(item: Dict[str, object], reason: str) -> Dict[str, object]:
@@ -5518,14 +6013,24 @@ def _mv3_move_115(client: MV3Client, file_ids: List[str], target_cid: str, stora
     }
 
 
-def _mv3_delete_115(client: MV3Client, file_ids: List[str], storage: str) -> Dict[str, object]:
+def _mv3_delete_115(
+    client: MV3Client,
+    file_ids: List[str],
+    storage: str,
+    delete_strm: Optional[bool] = None,
+) -> Dict[str, object]:
     body: Dict[str, object] = {"file_ids": file_ids}
     if storage:
         body["storage"] = storage
+    if delete_strm is not None:
+        body["delete_strm"] = bool(delete_strm)
     status, headers, response_body = client.post_json("/api/v1/files/115/delete", body)
     parsed = _parse_json(response_body.decode("utf-8", "replace"))
     payload = _unwrap_api_payload(parsed)
     api_success = _api_success(parsed)
+    request_summary: Dict[str, object] = {"file_ids": file_ids, "storage": storage, "count": len(file_ids)}
+    if delete_strm is not None:
+        request_summary["delete_strm"] = bool(delete_strm)
     return {
         "endpoint": {"method": "POST", "path": "/api/v1/files/115/delete"},
         "ok": 200 <= status < 300 and api_success,
@@ -5533,7 +6038,7 @@ def _mv3_delete_115(client: MV3Client, file_ids: List[str], storage: str) -> Dic
         "api_success": api_success,
         "status": status,
         "response_content_type": _header(headers, "content-type"),
-        "request_summary": {"file_ids": file_ids, "storage": storage, "count": len(file_ids)},
+        "request_summary": request_summary,
         "response": _sanitize_json(payload if isinstance(payload, (dict, list)) else parsed),
     }
 
@@ -5716,7 +6221,7 @@ def _read_115_info(client: MV3Client, path: str, storage: str) -> Dict[str, obje
 def _read_cloud_folder_status(client: MV3Client, folder_id: str, storage: str, limit: int) -> Tuple[object, int, str]:
     query = urllib.parse.urlencode({"cid": folder_id, "limit": max(1, limit), "storage": storage})
     status, headers, body = client.get(f"/api/v1/files/cloud/browse?{query}")
-    if not (200 <= status < 300):
+    if not (200 <= status < 300) and _is_known_115_storage(storage):
         fallback_status, fallback_headers, fallback_body = client.get(f"/api/v1/files/115/browse?{query}")
         fallback_payload = _unwrap_api_payload(_parse_json(fallback_body.decode("utf-8", "replace")))
         return fallback_payload, fallback_status, _header(fallback_headers, "content-type")
@@ -5848,6 +6353,7 @@ def _cloud_search_plan_item(
     cid: str,
     storage: str,
     timeout: int,
+    auth_scheme: str = "x-api-key",
 ) -> Dict[str, object]:
     keywords = _cloud_search_keywords_for_transfer_item(item, limit=keyword_limit)
     reports = [
@@ -5858,6 +6364,7 @@ def _cloud_search_plan_item(
             cid=cid,
             storage=storage,
             timeout=timeout,
+            auth_scheme=auth_scheme,
         )
         for keyword in keywords
     ]
@@ -6074,6 +6581,138 @@ def _folder_sample_names(folder: Dict[str, object]) -> List[str]:
     return names
 
 
+_RESOURCE_SEARCH_DIAGNOSTIC_KEYS = {
+    "engine_details",
+    "engines",
+    "channels",
+    "errors",
+    "warnings",
+    "meta",
+    "stats",
+    "facets",
+}
+_FOUR_CHAR_RECEIVE_CODE_RE = re.compile(r"^[A-Za-z0-9]{4}$")
+
+
+def _normalize_drive_type(value: str) -> str:
+    clean = str(value or "").strip().lower()
+    if not clean:
+        return ""
+    if clean in {"115", "115pan", "pan115", "115-default"} or clean.startswith("115"):
+        return "115"
+    if clean in {"baidu", "baidupan", "baidu_pan", "bdpan"} or clean.startswith(("baidu", "baidupan")):
+        return "baidupan"
+    if clean in {"189", "cloud189", "tianyi", "189pan"} or clean.startswith(("189", "cloud189", "tianyi")):
+        return "cloud189"
+    if clean.startswith("quark"):
+        return "quark"
+    if clean in {"ali", "aliyun", "alipan", "aliyundrive"} or clean.startswith(("ali", "alipan")):
+        return "alipan"
+    if clean in {"123", "123pan", "pan123"} or clean.startswith(("123", "pan123")):
+        return "123pan"
+    if clean.startswith("uc"):
+        return "uc"
+    if clean.startswith("pikpak"):
+        return "pikpak"
+    return clean
+
+
+def _storage_drive_type(storage: str) -> str:
+    clean = str(storage or "").strip().lower()
+    if not clean:
+        return ""
+    for prefix, canonical in (
+        ("115", "115"),
+        ("baidupan", "baidupan"),
+        ("baidu", "baidupan"),
+        ("cloud189", "cloud189"),
+        ("tianyi", "cloud189"),
+        ("189", "cloud189"),
+        ("quark", "quark"),
+        ("alipan", "alipan"),
+        ("aliyun", "alipan"),
+        ("ali", "alipan"),
+        ("123pan", "123pan"),
+        ("pan123", "123pan"),
+        ("123", "123pan"),
+        ("uc", "uc"),
+        ("pikpak", "pikpak"),
+    ):
+        if clean == prefix or clean.startswith(prefix + "-") or clean.startswith(prefix + "_"):
+            return canonical
+    return ""
+
+
+def _is_known_115_storage(storage: str) -> bool:
+    clean = str(storage or "").strip().lower()
+    return not clean or clean == "115" or clean.startswith("115-") or clean.startswith("115_")
+
+
+def _positive_int_or_zero(value: object) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value if value > 0 else 0
+    if isinstance(value, float):
+        return int(value) if value > 0 else 0
+    text = str(value or "").strip()
+    if text.isdigit():
+        parsed = int(text)
+        return parsed if parsed > 0 else 0
+    return 0
+
+
+def _non_negative_int_or_zero(value: object) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value if value >= 0 else 0
+    text = str(value or "").strip()
+    if text.isdigit():
+        return int(text)
+    return 0
+
+
+def _sanitize_engine_details(value: object) -> List[Dict[str, object]]:
+    if not isinstance(value, list):
+        return []
+    details: List[Dict[str, object]] = []
+    for row in value[:50]:
+        if not isinstance(row, dict):
+            continue
+        count_raw = row.get("count")
+        if count_raw is None:
+            count_raw = row.get("result_count")
+        if count_raw is None:
+            count_raw = row.get("total")
+        details.append(
+            {
+                "key": _first_present(row, ["key", "engine", "id", "name"]),
+                "label": _first_present(row, ["label", "title", "display_name", "name", "key"]),
+                "status": _first_present(row, ["status", "state"]) or ("ok" if row.get("ok") else ""),
+                "count": _non_negative_int_or_zero(count_raw),
+            }
+        )
+    return details
+
+
+def _parse_resource_search_payload(payload: object) -> Dict[str, object]:
+    is_v4_shape = isinstance(payload, dict) and ("engines" in payload or "engine_details" in payload)
+    engines_present = isinstance(payload, dict) and "engines" in payload and isinstance(payload.get("engines"), list)
+    response_engines: List[str] = []
+    if engines_present and isinstance(payload, dict):
+        response_engines = [str(item).strip() for item in payload.get("engines", []) if str(item).strip()]
+    engine_details = _sanitize_engine_details(payload.get("engine_details")) if isinstance(payload, dict) else []
+    items = _resource_search_items(payload)
+    return {
+        "items": items,
+        "is_v4_shape": is_v4_shape,
+        "engines_present": engines_present,
+        "response_engines": response_engines,
+        "engine_details": engine_details,
+    }
+
+
 def _resource_search_items(payload: object) -> List[Dict[str, object]]:
     if isinstance(payload, list):
         return [item for item in payload if isinstance(item, dict)]
@@ -6083,7 +6722,9 @@ def _resource_search_items(payload: object) -> List[Dict[str, object]]:
         value = payload.get(key)
         if isinstance(value, list):
             return [item for item in value if isinstance(item, dict)]
-    for value in payload.values():
+    for key, value in payload.items():
+        if str(key).lower() in _RESOURCE_SEARCH_DIAGNOSTIC_KEYS:
+            continue
         if isinstance(value, list):
             rows = [item for item in value if isinstance(item, dict)]
             if rows:
@@ -6092,12 +6733,29 @@ def _resource_search_items(payload: object) -> List[Dict[str, object]]:
 
 
 def _resource_search_summary(item: Dict[str, object], index: int) -> Dict[str, object]:
+    size_bytes = _positive_int_or_zero(_first_raw_present(item, ["size_bytes", "file_size_bytes"]))
+    if not size_bytes:
+        raw_size = item.get("size")
+        if isinstance(raw_size, int) and not isinstance(raw_size, bool) and raw_size > 0:
+            size_bytes = raw_size
+    drive_type = _normalize_drive_type(_first_present(item, ["drive_type", "pan_type", "provider_type", "cloud_type"]))
+    source_label = _first_present(item, ["source_label", "source"])
     return {
         "index": index,
         "title": _first_present(item, ["title", "name", "filename", "file_name", "resource_name"]),
-        "channel": _first_present(item, ["channel", "source", "site", "provider", "platform"]),
+        "channel": _first_present(item, ["channel", "source_label", "source", "site", "provider", "platform"]),
+        "source_label": source_label,
+        "drive_type": drive_type,
         "media_type": _first_present(item, ["media_type", "type", "category"]),
         "size": _first_present(item, ["size", "size_text", "file_size", "file_size_text"]),
+        "size_bytes": size_bytes,
+        "resolution": _first_present(item, ["resolution", "quality"]),
+        "video_codec": _first_present(item, ["video_codec", "vcodec"]),
+        "audio_codec": _first_present(item, ["audio_codec", "acodec"]),
+        "hdr": _first_present(item, ["hdr", "hdr_type"]),
+        "needs_resolve": bool(item.get("needs_resolve")),
+        "unlock_points": _non_negative_int_or_zero(item.get("unlock_points")),
+        "owned": bool(item.get("owned")),
         "share_code_available": bool(_first_raw_present(item, ["share_code", "shareId", "share_id"])),
         "receive_code_available": bool(_first_present(item, ["receive_code", "receiveCode", "password", "pwd"])),
         "raw": _sanitize_json(_sample_json(item, max_keys=30)),
@@ -6268,10 +6926,20 @@ def _resolve_mv3_share(
     expected_title_contains: str,
     storage: str,
     expected_resource_title: str = "",
+    engines: Optional[List[str]] = None,
+    drive_type: str = "",
 ) -> Dict[str, object]:
+    clean_channels = [str(item).strip() for item in (channels or []) if str(item).strip()]
+    clean_engines = [str(item).strip() for item in (engines or []) if str(item).strip()]
+    if clean_channels and clean_engines:
+        raise ValueError("search_channel_and_engine_mutually_exclusive")
+    normalized_drive_type = _normalize_drive_type(drive_type)
+    storage_drive_type = _storage_drive_type(storage)
     search_body: Dict[str, object] = {"keyword": keyword}
-    if channels:
-        search_body["channels"] = channels
+    if clean_channels:
+        search_body["channels"] = clean_channels
+    elif clean_engines:
+        search_body["engines"] = clean_engines
     try:
         search_status, search_headers, search_response_body = client.post_json("/api/v1/resource-search/search", search_body)
     except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
@@ -6284,7 +6952,9 @@ def _resolve_mv3_share(
         search_report["result_count"] = 0
         return {
             "keyword": keyword,
-            "channels": channels or [],
+            "channels": clean_channels,
+            "engines": clean_engines,
+            "drive_type": normalized_drive_type,
             "selection_index": selection_index,
             "browse_cid": browse_cid,
             "browse_limit": max(1, int(browse_limit or 1)),
@@ -6304,8 +6974,16 @@ def _resolve_mv3_share(
     search_parsed = _parse_json(search_text)
     search_payload = _unwrap_api_payload(search_parsed)
     search_api_success = _api_success(search_parsed)
-    items = _resource_search_items(search_payload)
+    search_meta = _parse_resource_search_payload(search_payload)
+    items = search_meta["items"]
     warnings: List[str] = []
+    if normalized_drive_type and storage_drive_type and normalized_drive_type != storage_drive_type:
+        warnings.append("share_drive_type_storage_mismatch")
+    if clean_channels and bool(search_meta["is_v4_shape"]):
+        warnings.append("legacy_channels_ignored_on_muvyo_v4_use_engines")
+    if bool(search_meta["engines_present"]) and not search_meta["response_engines"]:
+        warnings.append("no_search_engines_enabled")
+
     selected = items[selection_index - 1] if 0 < selection_index <= len(items) else {}
     if not selected:
         warnings.append("selection_index_not_found")
@@ -6313,38 +6991,73 @@ def _resolve_mv3_share(
     selected_summary = _resource_search_summary(selected, selection_index) if selected else {}
     selected_title = str(selected_summary.get("title") or "")
     selected_for_transfer = selected
+    if "legacy_channels_ignored_on_muvyo_v4_use_engines" in warnings or "share_drive_type_storage_mismatch" in warnings:
+        selected_for_transfer = {}
     expected_resource_title = str(expected_resource_title or "").strip()
-    if expected_resource_title and selected_title != expected_resource_title:
-        relocated_index, relocated_selected = _unique_resource_by_title(items, expected_resource_title)
-        if relocated_selected:
-            selection_index, selected = relocated_index, relocated_selected
-            selected_summary = _resource_search_summary(selected, selection_index)
-            selected_title = str(selected_summary.get("title") or "")
-            selected_for_transfer = selected
-            warnings.append("selection_index_relocated_by_expected_resource_title")
-        else:
+    if expected_resource_title:
+        exact_matches = _resources_by_exact_title(items, expected_resource_title)
+        if len(exact_matches) > 1:
+            warnings.append("ambiguous_expected_resource_title")
+            selected_for_transfer = {}
+            selected_title = ""
+        elif len(exact_matches) == 0:
             warnings.append("expected_resource_title_mismatch")
             selected_for_transfer = {}
             selected_title = ""
+        else:
+            matched_index, matched_selected = exact_matches[0]
+            if matched_index != selection_index or selected_title != expected_resource_title:
+                selection_index, selected = matched_index, matched_selected
+                selected_summary = _resource_search_summary(selected, selection_index)
+                selected_title = str(selected_summary.get("title") or "")
+                warnings = [w for w in warnings if w != "selection_index_not_found"]
+                if (
+                    "legacy_channels_ignored_on_muvyo_v4_use_engines" not in warnings
+                    and "share_drive_type_storage_mismatch" not in warnings
+                ):
+                    selected_for_transfer = selected
+                warnings.append("selection_index_relocated_by_expected_resource_title")
     if expected_title_contains and expected_title_contains not in selected_title:
         warnings.append("expected_title_contains_mismatch")
         selected_for_transfer = {}
 
+    selected_drive_type = _normalize_drive_type(str(selected_summary.get("drive_type") or ""))
+    if selected_for_transfer:
+        if bool(selected_for_transfer.get("needs_resolve")) and not _first_raw_present(
+            selected_for_transfer, ["share_url", "share_link", "url", "link"]
+        ):
+            warnings.append("selected_resource_requires_connector_resolve")
+            selected_for_transfer = {}
+        elif (
+            (storage_drive_type and selected_drive_type and selected_drive_type != storage_drive_type)
+            or (normalized_drive_type and selected_drive_type and selected_drive_type != normalized_drive_type)
+        ):
+            warnings.append("share_provider_storage_mismatch")
+            selected_for_transfer = {}
+
     share_code = ""
     receive_code = ""
+    receive_code_inferred = False
     parse_report: Dict[str, object] = {"skipped": True}
     browse_report: Dict[str, object] = {"skipped": True}
     browse_payload: object = {}
     if selected_for_transfer:
         share_url = _first_raw_present(selected_for_transfer, ["share_url", "share_link", "url", "link"])
-        share_code = _first_raw_present(selected_for_transfer, ["share_code", "shareId", "share_id"])
-        receive_code = _first_raw_present(selected_for_transfer, ["receive_code", "receiveCode", "password", "pwd"])
+        item_share_code_fallback = _first_raw_present(selected_for_transfer, ["share_code", "shareId", "share_id"])
+        raw_item_share_code = str(selected_for_transfer.get("share_code") or "").strip()
+        explicit_receive_code = _first_raw_present(selected_for_transfer, ["receive_code", "receiveCode", "password", "pwd"])
+        share_code = item_share_code_fallback
+        receive_code = explicit_receive_code
+        parsed_share_code = ""
+        parsed_receive_code = ""
+        parsed_provider = ""
+        provider_conflict = False
         if not share_url:
             warnings.append("selected_resource_has_no_share_url")
         else:
             parse_body: Dict[str, object] = {"share_url": share_url}
-            if receive_code:
-                parse_body["receive_code"] = receive_code
+            if explicit_receive_code:
+                parse_body["receive_code"] = explicit_receive_code
             try:
                 parse_status, parse_headers, parse_response_body = client.post_json("/api/v1/share-transfer/parse", parse_body)
                 parse_parsed = _parse_json(parse_response_body.decode("utf-8", "replace"))
@@ -6360,8 +7073,42 @@ def _resolve_mv3_share(
                     parse_api_success,
                     parse_response_body,
                 )
-                share_code = _find_first_raw_key(parse_payload, ["share_code", "shareCode", "shareId", "share_id"]) or share_code
-                receive_code = _find_first_raw_key(parse_payload, ["receive_code", "receiveCode", "password", "pwd"]) or receive_code
+                parsed_share_code = _find_first_raw_key(parse_payload, ["share_code", "shareCode", "shareId", "share_id"])
+                parsed_receive_code = _find_first_raw_key(parse_payload, ["receive_code", "receiveCode", "password", "pwd"])
+                parsed_provider = _normalize_drive_type(
+                    _find_first_raw_key(parse_payload, ["provider", "source_type", "drive_type", "pan_type"])
+                )
+                share_code = parsed_share_code or share_code
+                if parsed_provider and (
+                    (storage_drive_type and parsed_provider != storage_drive_type)
+                    or (normalized_drive_type and parsed_provider != normalized_drive_type)
+                ):
+                    warnings.append("share_provider_storage_mismatch")
+                    provider_conflict = True
+                is_115_context = not provider_conflict and (
+                    parsed_provider == "115"
+                    or (
+                        not parsed_provider
+                        and (
+                            selected_drive_type == "115"
+                            or (not selected_drive_type and _is_known_115_storage(storage))
+                        )
+                    )
+                )
+                if parsed_receive_code:
+                    receive_code = parsed_receive_code
+                elif explicit_receive_code:
+                    receive_code = explicit_receive_code
+                elif (
+                    is_115_context
+                    and bool(parse_report.get("ok"))
+                    and raw_item_share_code
+                    and parsed_share_code
+                    and raw_item_share_code != parsed_share_code
+                    and bool(_FOUR_CHAR_RECEIVE_CODE_RE.fullmatch(raw_item_share_code))
+                ):
+                    receive_code = raw_item_share_code
+                    receive_code_inferred = True
             except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
                 warnings.append("mv3_share_parse_request_failed")
                 parse_report = _mv3_api_error_summary(
@@ -6371,7 +7118,14 @@ def _resolve_mv3_share(
                     exc,
                 )
 
-        if not share_code:
+        if selected_summary:
+            selected_summary["receive_code_available"] = bool(receive_code)
+            if receive_code_inferred:
+                selected_summary["receive_code_inferred_from_item_share_code"] = True
+
+        if provider_conflict:
+            pass
+        elif not share_code:
             warnings.append("share_code_not_available_for_browse")
         else:
             browse_body: Dict[str, object] = {"share_code": share_code, "limit": max(1, int(browse_limit or 1))}
@@ -6405,12 +7159,16 @@ def _resolve_mv3_share(
 
     return {
         "keyword": keyword,
-        "channels": channels or [],
+        "channels": clean_channels,
+        "engines": clean_engines,
+        "drive_type": normalized_drive_type,
         "selection_index": selection_index,
         "browse_cid": browse_cid,
         "browse_limit": max(1, int(browse_limit or 1)),
         "storage": storage,
         "expected_resource_title": expected_resource_title,
+        "receive_code_available": bool(receive_code),
+        "receive_code_inferred_from_item_share_code": receive_code_inferred,
         "selected": selected_summary,
         "search": {
             "endpoint": {"method": "POST", "path": "/api/v1/resource-search/search"},
@@ -6420,6 +7178,9 @@ def _resolve_mv3_share(
             "status": search_status,
             "response_content_type": _header(search_headers, "content-type"),
             "result_count": len(items),
+            "is_v4_response": bool(search_meta["is_v4_shape"]),
+            "response_engines": search_meta["response_engines"],
+            "engine_details": search_meta["engine_details"],
         },
         "parse": parse_report,
         "browse": browse_report,
@@ -6432,7 +7193,7 @@ def _resolve_mv3_share(
     }
 
 
-def _unique_resource_by_title(items: Sequence[Dict[str, object]], expected_title: str) -> Tuple[int, Dict[str, object]]:
+def _resources_by_exact_title(items: Sequence[Dict[str, object]], expected_title: str) -> List[Tuple[int, Dict[str, object]]]:
     matches: List[Tuple[int, Dict[str, object]]] = []
     for index, item in enumerate(items, start=1):
         if not isinstance(item, dict):
@@ -6440,6 +7201,11 @@ def _unique_resource_by_title(items: Sequence[Dict[str, object]], expected_title
         summary = _resource_search_summary(item, index)
         if str(summary.get("title") or "") == expected_title:
             matches.append((index, item))
+    return matches
+
+
+def _unique_resource_by_title(items: Sequence[Dict[str, object]], expected_title: str) -> Tuple[int, Dict[str, object]]:
+    matches = _resources_by_exact_title(items, expected_title)
     return matches[0] if len(matches) == 1 else (0, {})
 
 
@@ -6462,6 +7228,16 @@ def _mv3_share_preview_blockers(report: Dict[str, object]) -> List[str]:
         blockers.append("expected_resource_title_mismatch")
     if "expected_title_contains_mismatch" in warnings:
         blockers.append("expected_title_contains_mismatch")
+    for warning_blocker in (
+        "legacy_channels_ignored_on_muvyo_v4_use_engines",
+        "share_drive_type_storage_mismatch",
+        "share_provider_storage_mismatch",
+        "ambiguous_expected_resource_title",
+        "selected_resource_requires_connector_resolve",
+        "search_channel_and_engine_mutually_exclusive",
+    ):
+        if warning_blocker in warnings:
+            blockers.append(warning_blocker)
     if selected:
         if parse.get("skipped"):
             blockers.append("share_parse_skipped")
@@ -8158,6 +8934,9 @@ def _render_markdown(report: Dict[str, object]) -> str:
         f"- Configured: `{report.get('configured', False)}`",
         f"- Reachable: `{report.get('reachable', False)}`",
         f"- Token configured: `{report.get('token_configured', False)}`",
+        f"- Server version: `{report.get('server_version', '')}`",
+        f"- Server engine: `{report.get('server_engine', '')}`",
+        f"- API discovery mode: `{report.get('api_discovery_mode', 'unknown')}`",
         f"- Timeout: `{report.get('timeout', '')}`",
         f"- Retry failed once: `{report.get('retry_failed_once', False)}`",
         "- Safety: readonly GET probe only; no MV3 transfer, STRM generation, save, move, rename, or delete endpoint is called.",
@@ -8215,10 +8994,44 @@ def _render_capabilities_markdown(report: Dict[str, object]) -> str:
         f"- Mode: `{report.get('mode', '')}`",
         f"- Configured: `{report.get('configured', False)}`",
         f"- Reachable: `{report.get('reachable', False)}`",
+        f"- Discovery mode: `{report.get('discovery_mode', '')}`",
         f"- Token configured: `{report.get('token_configured', False)}`",
-        "- Safety: readonly OpenAPI GET only; no MV3 transfer, STRM generation, save, move, rename, or delete endpoint is called.",
+        "- Safety: readonly OpenAPI/native capability GET only; no MV3 transfer, STRM generation, save, move, rename, or delete endpoint is called.",
         "",
     ]
+    server = report.get("server")
+    if isinstance(server, dict) and server:
+        lines.extend(
+            [
+                "## Server",
+                "",
+                f"- Version: `{server.get('version', '')}`",
+                f"- Engine: `{server.get('engine', '')}`",
+                "",
+            ]
+        )
+    native_probes = report.get("native_probes")
+    if isinstance(native_probes, list) and native_probes:
+        lines.extend(["## Native Probes", "", "| Path | OK | Status | Auth Failed | JSON |", "| --- | --- | ---: | --- | --- |"])
+        for probe in native_probes:
+            if not isinstance(probe, dict):
+                continue
+            lines.append(
+                "| {path} | {ok} | {status} | {auth_failed} | {json_value} |".format(
+                    path=_escape(str(probe.get("path") or "")),
+                    ok=probe.get("ok", False),
+                    status=probe.get("status", ""),
+                    auth_failed=bool(probe.get("auth_failed", False)),
+                    json_value=probe.get("json", False),
+                )
+            )
+        lines.append("")
+    share_drives = report.get("share_drives")
+    if isinstance(share_drives, list) and share_drives:
+        lines.extend(["## Share Drives", "", f"- Count: `{len(share_drives)}`", ""])
+    search_modes = report.get("search_modes")
+    if isinstance(search_modes, list) and search_modes:
+        lines.extend(["## Search Modes", "", f"- Count: `{len(search_modes)}`", ""])
     openapi = report.get("openapi")
     if isinstance(openapi, dict) and openapi:
         lines.extend(

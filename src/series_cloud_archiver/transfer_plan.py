@@ -278,13 +278,24 @@ def plan_mv3_share_search_from_transfer_plan(
     limit: int = 10,
     max_candidates: int = 5,
     offset: int = 0,
+    storage: str = "",
+    drive_type: str = "",
+    engines: Optional[List[str]] = None,
 ) -> Dict[str, object]:
     raw_items = [item for item in transfer_plan.get("items", []) if isinstance(item, dict)]
     start = max(0, offset)
     stop = start + limit if limit > 0 else len(raw_items)
     selected_items = raw_items[start:stop]
+    target_drive_type = _normalize_drive_type(drive_type) or _storage_drive_type(storage)
     items = [
-        _share_search_plan_item(index, item, search_reports.get(str(item.get("title") or ""), {}), max_candidates)
+        _share_search_plan_item(
+            index,
+            item,
+            search_reports.get(str(item.get("title") or ""), {}),
+            max_candidates,
+            target_drive_type=target_drive_type,
+            default_engines=engines or [],
+        )
         for index, item in enumerate(selected_items, start=start + 1)
     ]
     ready_count = sum(1 for item in items if item.get("recommended_candidate"))
@@ -297,6 +308,9 @@ def plan_mv3_share_search_from_transfer_plan(
         "limit": limit,
         "offset": offset,
         "max_candidates": max_candidates,
+        "storage": storage,
+        "drive_type": target_drive_type,
+        "engines": _string_list(engines),
         "total_size_bytes": sum(int(item.get("size_bytes") or 0) for item in items),
         "items": items,
         "warnings": list(transfer_plan.get("warnings", [])) if isinstance(transfer_plan.get("warnings"), list) else [],
@@ -557,13 +571,37 @@ def _preview_manifest_item(index: int, item: Dict[str, object], context: Dict[st
     }
 
 
-def _share_search_plan_item(index: int, item: Dict[str, object], search_report: Dict[str, object], max_candidates: int) -> Dict[str, object]:
+def _share_search_plan_item(
+    index: int,
+    item: Dict[str, object],
+    search_report: Dict[str, object],
+    max_candidates: int,
+    *,
+    target_drive_type: str = "",
+    default_engines: Optional[List[str]] = None,
+) -> Dict[str, object]:
+    report_engines = _string_list(search_report.get("engines")) or _string_list(default_engines)
+    report_channels = _string_list(search_report.get("channels"))
+    report_drive_type = _normalize_drive_type(str(search_report.get("drive_type") or "")) or target_drive_type
     candidates = [
-        _share_search_candidate(row, item)
+        _share_search_candidate(
+            row,
+            item,
+            target_drive_type=report_drive_type,
+            search_engines=report_engines,
+            search_channels=report_channels,
+        )
         for row in search_report.get("items", [])
         if isinstance(row, dict)
     ]
-    candidates.sort(key=lambda row: (-int(row.get("score") or 0), float(row.get("size_delta_ratio") or 999), int(row.get("search_index") or 0)))
+    candidates.sort(
+        key=lambda row: (
+            1 if row.get("blockers") else 0,
+            -int(row.get("score") or 0),
+            float(row.get("size_delta_ratio") or 999),
+            int(row.get("search_index") or 0),
+        )
+    )
     selected = candidates[: max_candidates if max_candidates > 0 else len(candidates)]
     recommended = selected[0] if selected and int(selected[0].get("score") or 0) >= 60 and not selected[0].get("blockers") else {}
     warnings = []
@@ -592,6 +630,9 @@ def _share_search_plan_item(index: int, item: Dict[str, object], search_report: 
         "search_keywords": _search_keywords_for_item(item),
         "search_ok": bool(search_report.get("ok")),
         "search_result_count": int(search_report.get("result_count") or len(search_report.get("items", [])) if isinstance(search_report.get("items"), list) else 0),
+        "engines": report_engines,
+        "channels": report_channels,
+        "drive_type": report_drive_type,
         "keyword_reports": keyword_reports,
         "search_errors": _share_search_errors(keyword_reports),
         "recommended_candidate": recommended,
@@ -615,6 +656,8 @@ def _share_search_keyword_reports(search_report: Dict[str, object]) -> List[Dict
                 "result_count": int(row.get("result_count") or 0),
                 "status": int(row.get("status") or 0),
                 "channels": _string_list(row.get("channels")),
+                "engines": _string_list(row.get("engines")),
+                "drive_type": str(row.get("drive_type") or ""),
                 "fallback": bool(row.get("fallback")),
                 "fallback_reason": str(row.get("fallback_reason") or ""),
                 "error_type": str(row.get("error_type") or ""),
@@ -637,6 +680,8 @@ def _share_search_errors(keyword_reports: List[Dict[str, object]]) -> List[Dict[
                 "keyword": str(row.get("keyword") or ""),
                 "status": int(row.get("status") or 0),
                 "channels": _string_list(row.get("channels")),
+                "engines": _string_list(row.get("engines")),
+                "drive_type": str(row.get("drive_type") or ""),
                 "fallback": bool(row.get("fallback")),
                 "fallback_reason": str(row.get("fallback_reason") or ""),
                 "error_type": str(row.get("error_type") or ""),
@@ -647,15 +692,105 @@ def _share_search_errors(keyword_reports: List[Dict[str, object]]) -> List[Dict[
     return errors
 
 
-def _share_search_candidate(row: Dict[str, object], transfer_item: Dict[str, object]) -> Dict[str, object]:
+def _normalize_drive_type(value: str) -> str:
+    clean = str(value or "").strip().lower()
+    if not clean:
+        return ""
+    if clean in {"115", "115pan", "pan115", "115-default"} or clean.startswith("115"):
+        return "115"
+    if clean in {"baidu", "baidupan", "baidu_pan", "bdpan"} or clean.startswith(("baidu", "baidupan")):
+        return "baidupan"
+    if clean in {"189", "cloud189", "tianyi", "189pan"} or clean.startswith(("189", "cloud189", "tianyi")):
+        return "cloud189"
+    if clean.startswith("quark"):
+        return "quark"
+    if clean in {"ali", "aliyun", "alipan", "aliyundrive"} or clean.startswith(("ali", "alipan")):
+        return "alipan"
+    if clean in {"123", "123pan", "pan123"} or clean.startswith(("123", "pan123")):
+        return "123pan"
+    if clean.startswith("uc"):
+        return "uc"
+    if clean.startswith("pikpak"):
+        return "pikpak"
+    return clean
+
+
+def _storage_drive_type(storage: str) -> str:
+    clean = str(storage or "").strip().lower()
+    if not clean:
+        return ""
+    for prefix, canonical in (
+        ("115", "115"),
+        ("baidupan", "baidupan"),
+        ("baidu", "baidupan"),
+        ("cloud189", "cloud189"),
+        ("tianyi", "cloud189"),
+        ("189", "cloud189"),
+        ("quark", "quark"),
+        ("alipan", "alipan"),
+        ("aliyun", "alipan"),
+        ("ali", "alipan"),
+        ("123pan", "123pan"),
+        ("pan123", "123pan"),
+        ("123", "123pan"),
+        ("uc", "uc"),
+        ("pikpak", "pikpak"),
+    ):
+        if clean == prefix or clean.startswith(prefix + "-") or clean.startswith(prefix + "_"):
+            return canonical
+    return ""
+
+
+def _positive_int(value: object) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value if value > 0 else 0
+    if isinstance(value, float):
+        return int(value) if value > 0 else 0
+    text = str(value or "").strip()
+    if text.isdigit():
+        parsed = int(text)
+        return parsed if parsed > 0 else 0
+    return 0
+
+
+def _candidate_has_direct_link(row: Dict[str, object]) -> bool:
+    for key in ("share_url", "share_link", "url", "link"):
+        if str(row.get(key) or "").strip():
+            return True
+    raw = row.get("raw")
+    if isinstance(raw, dict):
+        for key in ("share_url", "share_link", "url", "link"):
+            value = raw.get(key)
+            if isinstance(value, str) and value.strip():
+                return True
+    return False
+
+
+def _share_search_candidate(
+    row: Dict[str, object],
+    transfer_item: Dict[str, object],
+    *,
+    target_drive_type: str = "",
+    search_engines: Optional[List[str]] = None,
+    search_channels: Optional[List[str]] = None,
+) -> Dict[str, object]:
     title = str(row.get("title") or "")
     expected_count = int(transfer_item.get("expected_count") or 0)
     expected_episodes = _int_list(transfer_item.get("expected_episodes"))
     local_size = int(transfer_item.get("size_bytes") or 0)
-    remote_size = _share_result_size_bytes(row.get("size"), title)
+    explicit_size_bytes = _positive_int(row.get("size_bytes"))
+    remote_size = explicit_size_bytes or _share_result_size_bytes(row.get("size"), title)
+    candidate_drive_type = _normalize_drive_type(str(row.get("drive_type") or row.get("pan_type") or ""))
+    needs_resolve = bool(row.get("needs_resolve"))
     score = 0
     reasons: List[str] = []
     blockers: List[str] = []
+    if target_drive_type and candidate_drive_type and candidate_drive_type != target_drive_type:
+        blockers.append("drive_type_mismatch")
+    if needs_resolve and not _candidate_has_direct_link(row):
+        blockers.append("selected_resource_requires_connector_resolve")
     normalized_title = _compact(str(transfer_item.get("title") or ""))
     normalized_remote = _compact(title)
     if normalized_title and normalized_title in normalized_remote:
@@ -730,6 +865,11 @@ def _share_search_candidate(row: Dict[str, object], transfer_item: Dict[str, obj
         "search_index": int(row.get("index") or 0),
         "title": title,
         "channel": str(row.get("channel") or ""),
+        "source_label": str(row.get("source_label") or ""),
+        "drive_type": candidate_drive_type,
+        "engines": _string_list(row.get("engines")) or _string_list(search_engines),
+        "search_channels": _string_list(row.get("search_channels")) or _string_list(search_channels),
+        "needs_resolve": needs_resolve,
         "media_type": str(row.get("media_type") or ""),
         "size": str(row.get("size") or ""),
         "size_bytes": remote_size or 0,
@@ -992,7 +1132,10 @@ def _episode_numbers_from_text(text: str) -> List[int]:
         last = int(end)
         if 0 < last <= 300:
             episodes.update(range(1, last + 1))
-    for start, end in re.findall(r"(?i)(?:S\d{1,2})?E?0?(\d{1,3})\s*[-~到至]\s*(?:S\d{1,2})?E?0?(\d{1,3})\s*[集话話]?", text):
+    for start, end in re.findall(
+        r"(?i)(?<!\d)(?:S\d{1,2})?E?0?(\d{1,3})\s*[-~到至]\s*(?:S\d{1,2})?E?0?(\d{1,3})(?!\d)\s*[集话話]?",
+        text,
+    ):
         a, b = int(start), int(end)
         if 0 < a <= b <= 300:
             episodes.update(range(a, b + 1))

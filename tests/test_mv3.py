@@ -1,6 +1,8 @@
+import io
 import json
 import socket
 import tempfile
+import urllib.error
 import urllib.parse
 import unittest
 from pathlib import Path
@@ -2269,6 +2271,14 @@ class MV3ProbeTest(unittest.TestCase):
                         },
                     }
                 )
+            if "/api/v1/files/cloud/strm-url?" in request.full_url:
+                raise urllib.error.HTTPError(
+                    request.full_url,
+                    404,
+                    "Not Found",
+                    {"Content-Type": "application/json"},
+                    io.BytesIO(b'{"detail": "Not Found"}'),
+                )
             raise AssertionError(f"unexpected url: {request.full_url}")
 
         def fake_probe(_tool, target, _timeout):
@@ -2336,6 +2346,14 @@ class MV3ProbeTest(unittest.TestCase):
                             ]
                         },
                     }
+                )
+            if "/api/v1/files/cloud/strm-url?" in request.full_url:
+                raise urllib.error.HTTPError(
+                    request.full_url,
+                    404,
+                    "Not Found",
+                    {"Content-Type": "application/json"},
+                    io.BytesIO(b'{"detail": "Not Found"}'),
                 )
             raise AssertionError(f"unexpected url: {request.full_url}")
 
@@ -6449,6 +6467,7 @@ class MV3ProbeTest(unittest.TestCase):
                 {
                     "url": request.full_url,
                     "api_key": request.headers.get("X-api-key"),
+                    "authorization": request.headers.get("Authorization"),
                     "body": json.loads(request.data.decode("utf-8")) if request.data else None,
                     "timeout": timeout,
                 }
@@ -6469,20 +6488,27 @@ class MV3ProbeTest(unittest.TestCase):
                 new_prefix="/strm/series",
                 expected_source_prefix="/已整理/series/岁月有情时 (2026) {tmdbid=272681}",
                 keyword="岁月有情时",
+                before_path_dir="/strm/series/series/岁月有情时/Season 1",
+                after_path_dir="/strm/series/岁月有情时/Season 1",
                 timeout=42,
+                auth_scheme="bearer",
             )
 
         rendered = render_mv3_strm_records_redirect_report(report, "json")
         post_call = next(call for call in calls if call["body"])
         self.assertTrue(report["ok"])
         self.assertEqual(post_call["url"], "http://mv3.example/api/v1/strm/records/redirect")
-        self.assertEqual(post_call["api_key"], "token")
         self.assertEqual(post_call["timeout"], 42)
+        self.assertEqual(post_call["authorization"], "Bearer token")
+        self.assertIsNone(post_call["api_key"])
         self.assertEqual(post_call["body"]["old_prefix"], "/strm/series/series")
         self.assertEqual(post_call["body"]["new_prefix"], "/strm/series")
         self.assertEqual(post_call["body"]["record_ids"], [17058])
         self.assertEqual(report["before"]["matching_prefix_count"], 1)
         self.assertEqual(report["after"]["matching_prefix_count"], 1)
+        get_urls = [call["url"] for call in calls if call["body"] is None]
+        self.assertIn("path_dir=%2Fstrm%2Fseries%2Fseries%2F", get_urls[0])
+        self.assertIn("path_dir=%2Fstrm%2Fseries%2F", get_urls[-1])
         self.assertNotIn("token", rendered)
 
     def test_strm_records_redirect_blocks_before_prefix_mismatch(self) -> None:
@@ -7138,7 +7164,7 @@ class MV3ProbeTest(unittest.TestCase):
                     {
                         "slug": "default",
                         "name": "115",
-                        "cookie": "UID=private-cookie",
+                        "cookie": "UID=example-cookie",
                         "direct_url": "https://example.test/private",
                         "root": "/cloud/media",
                     }
@@ -7147,7 +7173,7 @@ class MV3ProbeTest(unittest.TestCase):
             "/api/v1/strm/config": {
                 "code": 0,
                 "message": "ok",
-                "data": {"enabled": True, "output_dir": "/strm", "api_key": "private-key"},
+                "data": {"enabled": True, "output_dir": "/strm", "api_key": "example-api-key"},
             },
         }
         called_paths = []
@@ -7164,8 +7190,8 @@ class MV3ProbeTest(unittest.TestCase):
         self.assertTrue(report["reachable"])
         self.assertEqual(report["summary"]["ok_count"], 2)
         self.assertIn("[REDACTED]", rendered)
-        self.assertNotIn("private-cookie", rendered)
-        self.assertNotIn("private-key", rendered)
+        self.assertNotIn("example-cookie", rendered)
+        self.assertNotIn("example-api-key", rendered)
         self.assertNotIn("https://example.test/private", rendered)
 
     def test_instance_probe_expands_media_transfer_libraries_by_instance(self) -> None:
